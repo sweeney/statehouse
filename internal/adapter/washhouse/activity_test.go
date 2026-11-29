@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	wire "github.com/sweeney/common/wire/washhouse"
 )
 
 // Continuous flow (creep) is an activity record only: never a signal, so
@@ -66,7 +68,9 @@ func TestTankLostAndRestoredRecords(t *testing.T) {
 	r.f.set(at(47 * time.Hour))
 	r.events(golden(t, "event-tank-restored.golden"))
 	rec = r.f.record(t, id) // still one record
-	restored := time.Date(2001, 1, 2, 22, 55, 23, 0, time.UTC)
+	// tank_restored is dated at the first good sweep + 2 min; the spell ends
+	// at lost_since + duration_s.
+	restored := since.Add(166986 * time.Second)
 	if rec.EndedAt == nil || !rec.EndedAt.Equal(restored) || rec.Meta["duration_s"] != 166986.0 {
 		t.Errorf("restored record = %+v", rec)
 	}
@@ -79,5 +83,58 @@ func TestTankLostAndRestoredRecords(t *testing.T) {
 	r2.events(golden(t, "event-tank-restored.golden"))
 	if rec := r2.f.record(t, id); rec.EndedAt == nil || !rec.StartedAt.Equal(since) {
 		t.Errorf("restored-only record = %+v", rec)
+	}
+}
+
+func lostMsg(t *testing.T, since time.Time) []byte {
+	return eventMsg(t, wire.Event{Event: wire.EventTankLost, Timestamp: wt(since.Add(5 * time.Minute)),
+		TankLost: &wire.TankLost{DeviceID: right, Reason: wire.FaultProbes, Errors: map[string]int{"not_present": 5}, Since: wt(since)}})
+}
+
+func tankMsg(t *testing.T, sweep time.Time, faultSince *time.Time) []byte {
+	tk, err := wire.DecodeTank(golden(t, "tank-cooling.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk.Timestamp, tk.SweepAt = wt(sweep), &wire.Time{Time: sweep}
+	if faultSince != nil {
+		ft, _ := wire.DecodeTank(golden(t, "tank-fault.golden"))
+		ft.Timestamp, ft.SweepAt = wt(sweep), &wire.Time{Time: sweep}
+		ft.Fault.Since, ft.Fault.LostAt = wt(*faultSince), nil
+		tk = ft
+	}
+	b, err := wire.EncodeTank(tk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A washhouse restart sends no tank_restored, and a cylinder still blind
+// gets a new since. The orphaned spell is closed when the cylinder shows a
+// new spell (tank_lost or a fault with another since, at that since) or a
+// sweep with no fault (at its sweep_at), so it never stays open (#102).
+func TestOrphanedLostSpellClosed(t *testing.T) {
+	a, b := at(time.Minute), at(3*time.Hour)
+	for _, c := range []struct {
+		name string
+		next func(r *rig)
+		end  time.Time
+		by   string
+	}{
+		{"new tank_lost", func(r *rig) { r.events(lostMsg(t, b)) }, b, "new_spell"},
+		{"fault with another since", func(r *rig) { r.tank(tankMsg(t, b.Add(time.Minute), &b), false) }, b, "new_spell"},
+		{"sweep with no fault", func(r *rig) { r.tank(tankMsg(t, b, nil), false) }, b, "fault_cleared"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, at(4*time.Hour))
+			r.events(lostMsg(t, a))
+			r.tank(tankMsg(t, at(10*time.Minute), &a), true) // the same spell: nothing closes
+			c.next(r)
+			rec := r.f.record(t, tankLostID(right, a))
+			if rec.EndedAt == nil || !rec.EndedAt.Equal(c.end) || rec.Meta["closed_by"] != c.by {
+				t.Errorf("orphaned spell = %+v", rec)
+			}
+		})
 	}
 }

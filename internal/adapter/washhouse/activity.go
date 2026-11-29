@@ -74,6 +74,9 @@ func (a *Adapter) continuousFlow(cf wire.ContinuousFlow, ended bool, now time.Ti
 }
 
 func (a *Adapter) tankLost(l wire.TankLost, now time.Time) {
+	// A tank_lost with a new since for a cylinder whose spell is still open
+	// means washhouse restarted (no tank_restored): close the old one.
+	a.closeOrphan(l.DeviceID, &l.Since.Time, time.Time{}, now)
 	// No Location: the cylinder's room is the devices namespace's to say.
 	a.upsertRecord(tankLostID(l.DeviceID, l.Since.Time),
 		model.ActivityRecord{Source: SchemeName, Type: typeTankLost, StartedAt: clamp(l.Since.Time, now)},
@@ -81,14 +84,59 @@ func (a *Adapter) tankLost(l wire.TankLost, now time.Time) {
 			mergeMeta(r, map[string]any{"device_id": l.DeviceID, "reason": string(l.Reason),
 				"errors": errorCodes(l.Errors)})
 		})
+	a.tracker.lostOpen[l.DeviceID] = l.Since.Time
 }
 
-func (a *Adapter) tankRestored(tr wire.TankRestored, at, now time.Time) {
+// tankRestored ends the spell when the cylinder came back: lost_since plus
+// duration_s. The event itself is dated at washhouse's decision, the first
+// good sweep plus tank_restore_after.
+func (a *Adapter) tankRestored(tr wire.TankRestored, now time.Time) {
+	end := clamp(tr.LostSince.Add(time.Duration(float64(tr.DurationS)*float64(time.Second))), now)
 	a.upsertRecord(tankLostID(tr.DeviceID, tr.LostSince.Time),
 		model.ActivityRecord{Source: SchemeName, Type: typeTankLost, StartedAt: clamp(tr.LostSince.Time, now)},
 		true, now, func(r *model.ActivityRecord) {
-			end := clamp(at, now)
 			r.EndedAt = &end
+			delete(r.Meta, "closed_by")
 			mergeMeta(r, map[string]any{"device_id": tr.DeviceID, "duration_s": float64(tr.DurationS)})
 		})
+	if since, ok := a.tracker.lostOpen[tr.DeviceID]; ok && since.Equal(tr.LostSince.Time) {
+		delete(a.tracker.lostOpen, tr.DeviceID)
+	}
+}
+
+// tankActivity closes a lost spell a washhouse restart left open, from the
+// cylinder's own tank message: a fault with another since is a new spell
+// (closed at that since), and a sweep with no fault means it is back
+// (closed at that sweep). A behaviour reload keeps the since, and
+// tank_restored comes as normal.
+func (a *Adapter) tankActivity(t wire.Tank) {
+	a.drawMu.Lock()
+	defer a.drawMu.Unlock()
+	now := a.engine.Now()
+	switch {
+	case t.Fault != nil:
+		a.closeOrphan(t.DeviceID, &t.Fault.Since.Time, time.Time{}, now)
+	case t.SweepAt != nil:
+		a.closeOrphan(t.DeviceID, nil, t.SweepAt.Time, now)
+	}
+}
+
+// closeOrphan closes deviceID's open lost spell unless it is the spell
+// starting at since: at since if a new spell started, otherwise (since nil)
+// at clearedAt, when the fault cleared.
+func (a *Adapter) closeOrphan(deviceID string, since *time.Time, clearedAt, now time.Time) {
+	open, ok := a.tracker.lostOpen[deviceID]
+	if !ok || (since != nil && since.Equal(open)) {
+		return
+	}
+	end, by := clearedAt, "fault_cleared"
+	if since != nil {
+		end, by = *since, "new_spell"
+	}
+	end = clamp(end, now)
+	a.upsertRecord(tankLostID(deviceID, open), model.ActivityRecord{}, true, now, func(r *model.ActivityRecord) {
+		r.EndedAt = &end
+		mergeMeta(r, map[string]any{"closed_by": by})
+	})
+	delete(a.tracker.lostOpen, deviceID)
 }

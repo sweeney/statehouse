@@ -172,7 +172,7 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 			if t.DeviceID != deviceID {
 				err = fmt.Errorf("device_id %q isn't the topic's %q", t.DeviceID, deviceID)
 			} else {
-				apply = func() { a.deviceTank(t, topic) }
+				apply = func() { a.deviceTank(t, topic); a.tankActivity(t) }
 				attrs = append(attrs, "device_id", t.DeviceID, "state", t.State)
 			}
 		}
