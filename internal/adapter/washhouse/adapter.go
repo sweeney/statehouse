@@ -17,13 +17,17 @@
 // It subscribes to exactly those, never {base}/#: {base}/tanktemp/ belongs
 // to tanktemp and the tanktemp adapter.
 //
-// Phase 0 of #97: this adapter decodes and logs only. A message the strict
-// decoders refuse is dropped and logged at warn once per topic, then at
-// debug until the topic decodes again, since a retained one comes back at
-// every republish. At most 64 refused tank topics are remembered, as
-// tank/+ is open. An event type it doesn't know (ErrUnknownEvent, additive
-// in v1) is logged at debug. Draws, devices and availability come in later
-// phases.
+// Draws are occupancy (#97 phase 1, draws.go): each draw is an activity
+// signal and record keyed on draw_id. Events and status are subscribed at
+// QoS 1, as washhouse publishes them; the session is clean, so a gap while
+// disconnected is covered by reconciling from the retained State.
+//
+// A message the strict decoders refuse is dropped and logged at warn once
+// per topic, then at debug until the topic decodes again, since a retained
+// one comes back at every republish. At most 64 refused tank topics are
+// remembered, as tank/+ is open. An event type it doesn't know
+// (ErrUnknownEvent, additive in v1) is logged at debug. Devices and
+// availability come in phase 2.
 package washhouse
 
 import (
@@ -33,11 +37,23 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	wire "github.com/sweeney/common/wire/washhouse"
 
-	"github.com/sweeney/statehouse/internal/state"
+	"github.com/sweeney/statehouse/internal/model"
 )
+
+// Engine is the subset of state.Engine the adapter needs, an interface so
+// tests can use a fake. Now comes from the engine so the two agree on the
+// time.
+type Engine interface {
+	Now() time.Time
+	IngestSignal(s model.ActivitySignal)
+	ClearSignal(id string, ts time.Time)
+	RecordActivity(r model.ActivityRecord)
+	UpdateActivity(id string, fn func(*model.ActivityRecord))
+}
 
 const (
 	// SchemeName is the adapter's name and its devices' identity scheme.
@@ -59,7 +75,7 @@ const maxRefusedTopics = 64
 
 // Adapter implements adapter.Adapter for washhouse.
 type Adapter struct {
-	engine *state.Engine
+	engine Engine
 	base   string
 	logger *slog.Logger
 
@@ -70,10 +86,15 @@ type Adapter struct {
 	fixedRefused  map[string]string
 	tankRefused   map[string]string
 	announcedFull bool // the tank cap's warning, once per process
+
+	// drawMu serialises draw handling: paho calls HandleMessage
+	// concurrently, and the tracker's rules need one order.
+	drawMu  sync.Mutex
+	tracker drawTracker
 }
 
 // New returns an adapter for washhouse under base ("" means DefaultBase).
-func New(engine *state.Engine, base string, logger *slog.Logger) *Adapter {
+func New(engine Engine, base string, logger *slog.Logger) *Adapter {
 	base = strings.TrimSuffix(base, "/")
 	if base == "" {
 		base = DefaultBase
@@ -82,7 +103,8 @@ func New(engine *state.Engine, base string, logger *slog.Logger) *Adapter {
 		logger = slog.Default()
 	}
 	return &Adapter{engine: engine, base: base, logger: logger,
-		fixedRefused: map[string]string{}, tankRefused: map[string]string{}}
+		fixedRefused: map[string]string{}, tankRefused: map[string]string{},
+		tracker: newDrawTracker()}
 }
 
 // Name implements adapter.Adapter.
@@ -96,6 +118,15 @@ func (a *Adapter) Subscriptions() []string {
 		wire.EventsTopic(a.base),
 		wire.StatusTopic(a.base),
 	}
+}
+
+// QoS implements adapter.QoSSubscriber: events and status at QoS 1, as
+// washhouse publishes them; state and tank, retained snapshots, at 0.
+func (a *Adapter) QoS(filter string) byte {
+	if filter == wire.EventsTopic(a.base) || filter == wire.StatusTopic(a.base) {
+		return 1
+	}
+	return 0
 }
 
 // HandleMessage implements adapter.Adapter.
@@ -113,12 +144,16 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 		return
 	}
 
-	var err error
-	attrs := []any{"topic", topic, "retained", retained}
+	var (
+		err   error
+		apply func()
+		attrs = []any{"topic", topic, "retained", retained}
+	)
 	switch kind {
 	case "state":
 		var s wire.State
 		if s, err = wire.DecodeState(payload); err == nil {
+			apply = func() { a.handleState(s) }
 			attrs = append(attrs, "timestamp", s.Timestamp.Time)
 		}
 	case "tank":
@@ -133,6 +168,7 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 	case "events":
 		var e wire.Event
 		if e, err = wire.DecodeEvent(payload); err == nil {
+			apply = func() { a.handleEvent(e) }
 			attrs = append(attrs, "event", e.Event)
 		} else if errors.Is(err, wire.ErrUnknownEvent) {
 			a.logger.Debug(msgUnknownEvent, "topic", topic, "error", err)
@@ -141,6 +177,7 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 	case "status":
 		var s wire.Status
 		if s, err = wire.DecodeStatus(payload); err == nil {
+			apply = func() { a.handleStatus(s) }
 			attrs = append(attrs, "event", s.Event, "online", s.Online)
 		}
 	}
@@ -150,6 +187,9 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 	}
 	a.noteDecoded(kind, topic)
 	a.logger.Debug(msgReceived, attrs...)
+	if apply != nil && a.engine != nil {
+		apply()
+	}
 }
 
 // noteRefused warns the first time a topic is refused, and logs later

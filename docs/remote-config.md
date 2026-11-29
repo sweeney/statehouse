@@ -109,7 +109,7 @@ unless `enabled` is `false`.
 | `meter` | `energy` | `{base}/+/SENSOR/...` (Glow/SMETS2 smart meter) |
 | `intercom` | `asterisk` | `{base}/#` (Asterisk via MQTT; in-flight calls as activity signals) |
 | `tanktemp` | `water/hot/tanktemp` | `{base}/+/state`, `{base}/status` (sweeney/tanktemp cylinder probes; one device per probe, scheme `tanktemp`, primary `<cylinder id>.<position>`; the cylinder and probe entries must be in the devices namespace first; its `base_topic` must not overlap washhouse's, see below) |
-| `washhouse` | `water/hot` | `{base}/state`, `{base}/tank/+`, `{base}/events`, `{base}/status` (sweeney/washhouse hot water draws and cylinder estimates; never `{base}/#`, since `{base}/tanktemp/` is tanktemp's). Decode and log only so far (issue #97, phase 0), so it is safe to switch on before the devices entries exist. Its `base_topic` must not overlap tanktemp's: with both on, a tanktemp `base_topic` equal to washhouse's, equal to washhouse's `{base}/tank`, or a parent of washhouse's is refused. |
+| `washhouse` | `water/hot` | `{base}/state`, `{base}/tank/+`, `{base}/events`, `{base}/status` (sweeney/washhouse hot water draws and cylinder estimates; never `{base}/#`, since `{base}/tanktemp/` is tanktemp's). Every hot water draw is an activity signal (`hot_water_draw`, house-wide) from `started_at` to `ended_at`, so it counts as presence; `{base}/events` and `{base}/status` are subscribed at QoS 1. This needs no devices entries (issue #97, phase 1); the cylinder devices come in phase 2. Its `base_topic` must not overlap tanktemp's: with both on, a tanktemp `base_topic` equal to washhouse's, equal to washhouse's `{base}/tank`, or a parent of washhouse's is refused. |
 
 ### `energy`
 
