@@ -230,6 +230,10 @@ type LatestResponse struct {
 	LinkQuality *int     `json:"linkquality,omitempty"`
 	RSSI        *int     `json:"rssi_dbm,omitempty"`
 
+	// Hot water (washhouse) snapshots; see model.HotWaterSystem.
+	HotWaterSystem   *model.HotWaterSystem   `json:"hot_water_system,omitempty"`
+	HotWaterCylinder *model.HotWaterCylinder `json:"hot_water_cylinder,omitempty"`
+
 	LastSeen    *time.Time `json:"last_seen"`
 	LastSeenAgo *int       `json:"last_seen_ago"`
 	Stale       bool       `json:"stale"`
@@ -580,6 +584,8 @@ func buildLatestResponse(l model.Latest, class string, now time.Time, stalenessS
 		BatteryPct:         l.BatteryPct,
 		LinkQuality:        l.LinkQuality,
 		RSSI:               l.RSSI,
+		HotWaterSystem:     l.HotWaterSystem,
+		HotWaterCylinder:   l.HotWaterCylinder,
 		LastSeen:           nilIfZero(l.LastSeen),
 	}
 

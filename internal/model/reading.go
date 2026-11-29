@@ -57,12 +57,20 @@ type Reading struct {
 	LinkQuality *int
 	Battery     *float64 // battery charge percent
 	RSSI        *int     // signal strength dBm
+
+	// Hot water (washhouse): each replaces the device's whole snapshot,
+	// nulls included (see HotWaterSystem).
+	HotWaterSystem   *HotWaterSystem
+	HotWaterCylinder *HotWaterCylinder
 }
 
 // HasAnyMeasurement reports whether the reading carries at least one
 // measurable field. Used to decide whether the reading should
 // participate in activity detection.
 func (r Reading) HasAnyMeasurement() bool {
+	if r.HotWaterSystem != nil || r.HotWaterCylinder != nil {
+		return true
+	}
 	return r.PowerW != nil || r.VoltageV != nil || r.CurrentA != nil ||
 		r.EnergyKWh != nil || r.State != nil ||
 		r.TemperatureC != nil || r.HumidityPct != nil ||

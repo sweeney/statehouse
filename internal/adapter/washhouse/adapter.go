@@ -26,8 +26,10 @@
 // per topic, then at debug until the topic decodes again, since a retained
 // one comes back at every republish. At most 64 refused tank topics are
 // remembered, as tank/+ is open. An event type it doesn't know
-// (ErrUnknownEvent, additive in v1) is logged at debug. Devices and
-// availability come in phase 2.
+// (ErrUnknownEvent, additive in v1) is logged at debug.
+//
+// The hot water system and its cylinders are devices (#97 phase 2,
+// devices.go), reported once the devices namespace has them.
 package washhouse
 
 import (
@@ -49,6 +51,10 @@ import (
 // time.
 type Engine interface {
 	Now() time.Time
+	Configured(identity model.DeviceIdentity) bool
+	IngestReading(identity model.DeviceIdentity, sourceTopic string, reading model.Reading)
+	SetAvailability(identity model.DeviceIdentity, sourceTopic string, a model.Availability)
+	DeclareAvailabilitySource(identity model.DeviceIdentity, sourceTopic string)
 	IngestSignal(s model.ActivitySignal)
 	ClearSignal(id string, ts time.Time)
 	RecordActivity(r model.ActivityRecord)
@@ -91,6 +97,10 @@ type Adapter struct {
 	// concurrently, and the tracker's rules need one order.
 	drawMu  sync.Mutex
 	tracker drawTracker
+
+	// devMu guards the device side (devices.go).
+	devMu   sync.Mutex
+	devices deviceTracker
 }
 
 // New returns an adapter for washhouse under base ("" means DefaultBase).
@@ -104,7 +114,7 @@ func New(engine Engine, base string, logger *slog.Logger) *Adapter {
 	}
 	return &Adapter{engine: engine, base: base, logger: logger,
 		fixedRefused: map[string]string{}, tankRefused: map[string]string{},
-		tracker: newDrawTracker()}
+		tracker: newDrawTracker(), devices: newDeviceTracker()}
 }
 
 // Name implements adapter.Adapter.
@@ -153,7 +163,7 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 	case "state":
 		var s wire.State
 		if s, err = wire.DecodeState(payload); err == nil {
-			apply = func() { a.handleState(s) }
+			apply = func() { a.handleState(s); a.deviceState(s, topic) }
 			attrs = append(attrs, "timestamp", s.Timestamp.Time)
 		}
 	case "tank":
@@ -162,6 +172,7 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 			if t.DeviceID != deviceID {
 				err = fmt.Errorf("device_id %q isn't the topic's %q", t.DeviceID, deviceID)
 			} else {
+				apply = func() { a.deviceTank(t, topic) }
 				attrs = append(attrs, "device_id", t.DeviceID, "state", t.State)
 			}
 		}
@@ -177,7 +188,7 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 	case "status":
 		var s wire.Status
 		if s, err = wire.DecodeStatus(payload); err == nil {
-			apply = func() { a.handleStatus(s) }
+			apply = func() { a.handleStatus(s); a.deviceStatus(s, topic) }
 			attrs = append(attrs, "event", s.Event, "online", s.Online)
 		}
 	}

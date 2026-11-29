@@ -81,6 +81,10 @@ type Latest struct {
 	LinkQuality *int     `json:"linkquality,omitempty"`
 	RSSI        *int     `json:"rssi_dbm,omitempty"`
 
+	// Hot water (washhouse), replaced whole by each reading that carries it.
+	HotWaterSystem   *HotWaterSystem   `json:"hot_water_system,omitempty"`
+	HotWaterCylinder *HotWaterCylinder `json:"hot_water_cylinder,omitempty"`
+
 	LastSeen time.Time `json:"last_seen"`
 }
 
