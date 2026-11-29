@@ -345,6 +345,9 @@ func TestRefusedTopicsCapped(t *testing.T) {
 	if w := len(logs.atLeast(slog.LevelWarn)); w > maxRefusedTopics+1 {
 		t.Errorf("warnings = %d, want at most %d", w, maxRefusedTopics+1)
 	}
+	if logs.count(msgRefusedFull) != 1 || logs.level(msgRefusedFull) != slog.LevelWarn {
+		t.Errorf("cap-full warnings = %d, want one, saying why the warnings stop", logs.count(msgRefusedFull))
+	}
 	if logs.count(msgRefused) != maxRefusedTopics+50 {
 		t.Errorf("refusals logged = %d, want every one at some level", logs.count(msgRefused))
 	}
@@ -365,5 +368,22 @@ func TestRefusalConcurrent(t *testing.T) {
 	wg.Wait()
 	if n := len(logs.atLeast(slog.LevelWarn)); n != 1 {
 		t.Errorf("warnings = %d, want 1", n)
+	}
+}
+
+// The fixed topics are exempt from the cap: junk under tank/+ can't make a
+// real refusal of state, events or status quiet.
+func TestFixedTopicsWarnPastCap(t *testing.T) {
+	logs := &captureHandler{}
+	a := New(nil, base, slog.New(logs))
+	for i := 0; i < maxRefusedTopics; i++ {
+		a.HandleMessage(fmt.Sprintf("%s/tank/junk%d", base, i), []byte("{"), true)
+	}
+	for _, topic := range []string{base + "/state", base + "/events", base + "/status"} {
+		before := len(logs.atLeast(slog.LevelWarn))
+		a.HandleMessage(topic, []byte("{"), true)
+		if len(logs.atLeast(slog.LevelWarn)) != before+1 {
+			t.Errorf("%s refused past the cap did not warn", topic)
+		}
 	}
 }
