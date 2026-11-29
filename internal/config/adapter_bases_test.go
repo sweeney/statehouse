@@ -50,3 +50,16 @@ func TestOverlappingHotWaterBasesRefused(t *testing.T) {
 		})
 	}
 }
+
+// Both on with no base_topic: the defaults (water/hot/tanktemp under
+// water/hot) are filled before validation and pass.
+func TestHotWaterDefaultBasesAccepted(t *testing.T) {
+	doc := []byte(`{"adapters":{"tanktemp":{"enabled":true},"washhouse":{"enabled":true}}}`)
+	cfg, err := overlayBehaviour(Default(), doc)
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if cfg.Adapters.Washhouse.BaseTopic != "water/hot" || cfg.Adapters.Tanktemp.BaseTopic != "water/hot/tanktemp" {
+		t.Errorf("bases = %q, %q", cfg.Adapters.Tanktemp.BaseTopic, cfg.Adapters.Washhouse.BaseTopic)
+	}
+}

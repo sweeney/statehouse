@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -301,10 +302,11 @@ func TestRefusalWarnsOncePerTopic(t *testing.T) {
 		t.Errorf("warnings = %d, want 2 once status is refused too", n)
 	}
 
-	// A different error on the same topic warns.
+	// Another error on the same topic doesn't warn again: some refusals
+	// embed values or times, so the text can change at every republish.
 	a.HandleMessage(state, []byte("{"), true)
-	if n := len(logs.atLeast(slog.LevelWarn)); n != 3 {
-		t.Errorf("warnings = %d, want 3 after a new error on state", n)
+	if n := len(logs.atLeast(slog.LevelWarn)); n != 2 {
+		t.Errorf("warnings = %d, want still 2 after another error on state", n)
 	}
 
 	// Recovery is logged at info, once.
@@ -320,8 +322,31 @@ func TestRefusalWarnsOncePerTopic(t *testing.T) {
 
 	// A refusal after recovery warns again.
 	a.HandleMessage(state, bad, true)
-	if n := len(logs.atLeast(slog.LevelWarn)); n != 4 {
-		t.Errorf("warnings = %d, want 4 after refusing again", n)
+	if n := len(logs.atLeast(slog.LevelWarn)); n != 3 {
+		t.Errorf("warnings = %d, want 3 after refusing again", n)
+	}
+}
+
+// Tank topics are open (tank/+), so junk topics must not grow the record
+// of refused topics without bound. Past the cap a refusal is logged at
+// debug only.
+func TestRefusedTopicsCapped(t *testing.T) {
+	logs := &captureHandler{}
+	a := New(nil, base, slog.New(logs))
+	for i := 0; i < maxRefusedTopics+50; i++ {
+		a.HandleMessage(fmt.Sprintf("%s/tank/junk%d", base, i), []byte("{"), true)
+	}
+	a.mu.Lock()
+	n := len(a.refused)
+	a.mu.Unlock()
+	if n > maxRefusedTopics {
+		t.Errorf("tracked %d refused topics, want at most %d", n, maxRefusedTopics)
+	}
+	if w := len(logs.atLeast(slog.LevelWarn)); w > maxRefusedTopics+1 {
+		t.Errorf("warnings = %d, want at most %d", w, maxRefusedTopics+1)
+	}
+	if logs.count(msgRefused) != maxRefusedTopics+50 {
+		t.Errorf("refusals logged = %d, want every one at some level", logs.count(msgRefused))
 	}
 }
 

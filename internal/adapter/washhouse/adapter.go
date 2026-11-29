@@ -18,8 +18,8 @@
 // to tanktemp and the tanktemp adapter.
 //
 // Phase 0 of #97: this adapter decodes and logs only. A message the strict
-// decoders refuse is dropped and logged at warn, once per topic per error
-// (a retained one comes back at every republish); an event type it doesn't
+// decoders refuse is dropped and logged at warn, once per topic until it
+// decodes again (a retained one comes back at every republish); an event type it doesn't
 // know (ErrUnknownEvent, additive in v1) at debug. Draws, devices and
 // availability come in later phases.
 package washhouse
@@ -50,6 +50,9 @@ const (
 	msgRecovered    = "washhouse topic decoding again"
 )
 
+// maxRefusedTopics caps how many refused topics are remembered.
+const maxRefusedTopics = 64
+
 // Adapter implements adapter.Adapter for washhouse.
 type Adapter struct {
 	engine *state.Engine
@@ -57,8 +60,9 @@ type Adapter struct {
 	logger *slog.Logger
 
 	mu sync.Mutex
-	// refused is each topic's last refusal, so a retained message that
-	// keeps being republished warns once, not every 30 s.
+	// refused is each refused topic's last error, so a retained message
+	// that keeps being republished warns once, not every 30 s. At most
+	// maxRefusedTopics entries.
 	refused map[string]string
 }
 
@@ -141,15 +145,21 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 	a.logger.Debug(msgReceived, attrs...)
 }
 
-// noteRefused warns the first time a topic is refused with an error, and
-// logs the same refusal again only at debug.
+// noteRefused warns the first time a topic is refused, and logs later
+// refusals of it at debug until it decodes again. It keys on the topic, not
+// the error text, which can carry values that change at every republish.
+// Past maxRefusedTopics a new topic isn't remembered and is logged at debug
+// only, since tank/+ lets anything published under it reach here.
 func (a *Adapter) noteRefused(topic string, err error) {
 	a.mu.Lock()
-	repeat := a.refused[topic] == err.Error()
-	a.refused[topic] = err.Error()
+	_, repeat := a.refused[topic]
+	full := !repeat && len(a.refused) >= maxRefusedTopics
+	if !full {
+		a.refused[topic] = err.Error()
+	}
 	a.mu.Unlock()
 	level := slog.LevelWarn
-	if repeat {
+	if repeat || full {
 		level = slog.LevelDebug
 	}
 	a.logger.Log(context.Background(), level, msgRefused, "topic", topic, "error", err)
