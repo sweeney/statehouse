@@ -548,3 +548,133 @@ func (h *captureHandler) has(msg string) bool {
 	}
 	return false
 }
+
+func (h *captureHandler) count(msg string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, m := range h.msgs {
+		if m == msg {
+			n++
+		}
+	}
+	return n
+}
+
+func mkLogged(t *testing.T, now time.Time) (*Adapter, *testutil.FakeClock, *captureHandler) {
+	t.Helper()
+	clock := testutil.NewFakeClock(now)
+	engine := state.NewEngine(cfg(), state.NewStore(), clock)
+	logs := &captureHandler{}
+	return New(engine, base, slog.New(logs)), clock, logs
+}
+
+func sweepMsgMs(ts time.Time, sweepMs int) []byte {
+	return []byte(fmt.Sprintf(`{"device_id":"hot-water-cylinder","timestamp":%q,"clock_synced":true,`+
+		`"sweep_ms":%d,"sensors":[{"position":"top","order":1,"height_mm":1500,"rom":"28-a",`+
+		`"temp_c":60,"raw_c":60,"offset_c":0,"error":null,"suspect":null}]}`,
+		ts.Format(time.RFC3339), sweepMs))
+}
+
+// A sweep far slower than the usual ~4.4 s is the first sign of a bus held
+// low (13.7 s was seen in the 25 Nov incident). It is logged when it starts
+// and when it ends, not on every sweep, and a replay doesn't count.
+func TestSlowSweepLoggedOnTransition(t *testing.T) {
+	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	a, clock, logs := mkLogged(t, now)
+
+	a.HandleMessage(stateTopic, sweepMsgMs(clock.Now(), 4400), false)
+	if logs.count(msgSweepSlow) != 0 {
+		t.Fatal("a normal sweep was logged as slow")
+	}
+	clock.Advance(30 * time.Second)
+	slow := sweepMsgMs(clock.Now(), 13700)
+	a.HandleMessage(stateTopic, slow, false)
+	a.HandleMessage(stateTopic, slow, true) // replay
+	clock.Advance(30 * time.Second)
+	a.HandleMessage(stateTopic, sweepMsgMs(clock.Now(), 13900), false)
+	if n := logs.count(msgSweepSlow); n != 1 {
+		t.Fatalf("slow sweep logged %d times, want once", n)
+	}
+	clock.Advance(30 * time.Second)
+	a.HandleMessage(stateTopic, sweepMsgMs(clock.Now(), 4300), false)
+	if n := logs.count(msgSweepNormal); n != 1 {
+		t.Fatalf("recovery logged %d times, want once", n)
+	}
+}
+
+// An absent sweep_ms (an older tanktemp) is not a slow sweep.
+func TestSweepMsAbsentIgnored(t *testing.T) {
+	now := time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
+	a, _, logs := mkLogged(t, now)
+	p := `{"device_id":"hot-water-cylinder","timestamp":"` + now.Format(time.RFC3339) +
+		`","clock_synced":true,"sensors":[]}`
+	a.HandleMessage(stateTopic, []byte(p), false)
+	if logs.count(msgSweepSlow)+logs.count(msgSweepNormal) != 0 {
+		t.Fatal("absent sweep_ms was logged")
+	}
+}
+
+// unexpected (a probe swapped or added) and startup_problems are logged when
+// they change, not on every HEARTBEAT; an LWT, which carries neither, leaves
+// them as they were.
+func TestStatusHealthLoggedOnChange(t *testing.T) {
+	now := time.Date(2026, 11, 3, 21, 0, 0, 0, time.UTC)
+	a, _, logs := mkLogged(t, now)
+
+	hb := golden(t, "status-heartbeat") // unexpected: one ROM
+	a.HandleMessage(statusTopic, hb, true)
+	a.HandleMessage(statusTopic, hb, false)
+	if n := logs.count(msgUnexpected); n != 1 {
+		t.Fatalf("unexpected logged %d times, want once", n)
+	}
+	a.HandleMessage(statusTopic, golden(t, "lwt"), false)
+	a.HandleMessage(statusTopic, hb, false)
+	if n := logs.count(msgUnexpected); n != 1 {
+		t.Fatalf("after an LWT, unexpected logged %d times, want still once", n)
+	}
+
+	problems := `{"online":true,"event":"STARTUP","ready":true,"unexpected":[],"startup_problems":[{"rom":null,"code":"w1_bus_missing","message":"no 1-Wire bus on GPIO17"}]}`
+	a.HandleMessage(statusTopic, []byte(problems), false)
+	if logs.count(msgUnexpectedCleared) != 1 {
+		t.Error("unexpected clearing was not logged")
+	}
+	if logs.count(msgStartupProblems) != 1 {
+		t.Error("startup problems were not logged")
+	}
+	clean := `{"online":true,"event":"HEARTBEAT","ready":true,"unexpected":[],"startup_problems":[]}`
+	a.HandleMessage(statusTopic, []byte(clean), false)
+	a.HandleMessage(statusTopic, []byte(clean), false)
+	if n := logs.count(msgStartupCleared); n != 1 {
+		t.Errorf("startup problems cleared logged %d times, want once", n)
+	}
+	if n := logs.count(msgUnexpectedCleared); n != 1 {
+		t.Errorf("unexpected cleared logged %d times, want once", n)
+	}
+}
+
+// A clean first status logs nothing: there is no change to report.
+func TestCleanFirstStatusSilent(t *testing.T) {
+	a, _, logs := mkLogged(t, time.Date(2026, 11, 3, 21, 0, 0, 0, time.UTC))
+	clean := `{"online":true,"event":"HEARTBEAT","ready":true,"unexpected":[],"startup_problems":[]}`
+	a.HandleMessage(statusTopic, []byte(clean), true)
+	for _, m := range []string{msgUnexpected, msgUnexpectedCleared, msgStartupProblems, msgStartupCleared} {
+		if logs.count(m) != 0 {
+			t.Errorf("%q logged for a clean status", m)
+		}
+	}
+}
+
+// STARTUP carries unexpected: null (no sweep yet), which is unknown rather
+// than empty, so it doesn't clear a set already logged.
+func TestStartupNullUnexpectedLeavesItAlone(t *testing.T) {
+	a, _, logs := mkLogged(t, time.Date(2026, 11, 3, 21, 0, 0, 0, time.UTC))
+	a.HandleMessage(statusTopic, golden(t, "status-heartbeat"), true)
+	a.HandleMessage(statusTopic, golden(t, "status-startup"), false)
+	if logs.count(msgUnexpectedCleared) != 0 {
+		t.Error("a null unexpected was taken as cleared")
+	}
+	if logs.count(msgStartupProblems) != 1 {
+		t.Error("the startup golden's problems were not logged")
+	}
+}
