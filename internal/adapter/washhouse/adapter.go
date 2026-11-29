@@ -22,12 +22,12 @@
 // QoS 1, as washhouse publishes them; the session is clean, so a gap while
 // disconnected is covered by reconciling from the retained State.
 //
-// A message the strict
-// decoders refuse is dropped and logged at warn once per topic, then at
-// debug until the topic decodes again, since a retained one comes back at
-// every republish. At most 64 refused tank topics are remembered, as
-// tank/+ is open. An event type it doesn't know (ErrUnknownEvent, additive
-// in v1) is logged at debug. Devices and availability come in phase 2.
+// A message the strict decoders refuse is dropped and logged at warn once
+// per topic, then at debug until the topic decodes again, since a retained
+// one comes back at every republish. At most 64 refused tank topics are
+// remembered, as tank/+ is open. An event type it doesn't know
+// (ErrUnknownEvent, additive in v1) is logged at debug. Devices and
+// availability come in phase 2.
 package washhouse
 
 import (

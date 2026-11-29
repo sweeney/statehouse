@@ -641,3 +641,29 @@ func TestStateNamingNextDrawEndsAtOnce(t *testing.T) {
 	}
 	r.mustOpen(next.DrawID, at(10*time.Second))
 }
+
+// washhouse dies mid-draw: the LWT ends the draw, but the retained State
+// stays frozen naming it, and every MQTT reconnect redelivers both. Once
+// the ended draw is forgotten (keepEnded), that State must not record it
+// again (#99).
+func TestFrozenRetainedStateRecordsOnce(t *testing.T) {
+	r := newRig(t, at(time.Second))
+	r.online()
+	r.events(started(t, active(drawID, t0, t0, 1)))
+	last := at(20 * time.Second)
+	ad := active(drawID, t0, last, 3)
+	r.f.set(at(25 * time.Second))
+	frozen := stateMsg(t, at(25*time.Second), &ad)
+	r.state(frozen, false)
+	r.status(wire.LWT(), false)
+	for i := 1; i <= 4; i++ {
+		r.f.set(at(time.Duration(i) * 3 * time.Hour))
+		r.events(ended(t, fmt.Sprintf("other-%d", i), r.f.Now().Add(-2*time.Minute), r.f.Now().Add(-time.Minute), 1)) // prunes
+		r.status(wire.LWT(), true)
+		r.state(frozen, true)
+	}
+	r.f.record(t, drawID) // exactly one
+	if n := r.logs.count(msgDrawCut); n != 1 {
+		t.Errorf("cut logged %d times, want 1", n)
+	}
+}

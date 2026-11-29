@@ -178,6 +178,13 @@ func statusOf(st wire.Status) washhouseStatus {
 // applyState reconciles draws with a State's active_draw.
 func (a *Adapter) applyState(s wire.State, now time.Time) {
 	t := &a.tracker
+	if now.Sub(s.Timestamp.Time) > keepEnded {
+		// A retained State frozen since washhouse stopped, delivered again
+		// at each reconnect or restart. Anything it names was recorded long
+		// ago, or is gone: recording it again would duplicate it once the
+		// ended draw has been forgotten.
+		return
+	}
 	current := ""
 	if ad := s.ActiveDraw; ad != nil {
 		current = ad.DrawID
