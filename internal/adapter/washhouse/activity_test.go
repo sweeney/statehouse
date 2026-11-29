@@ -159,3 +159,49 @@ func TestContinuousFlowCutByStatus(t *testing.T) {
 		})
 	}
 }
+
+// A tank message from before the spell (no fault yet, or an older since),
+// handled after tank_lost since paho doesn't order across topics, must not
+// close it; a later fault-free sweep still does (#102).
+func TestLateTankMessageDoesNotCloseSpell(t *testing.T) {
+	a := at(time.Minute)
+	older := a.Add(-time.Hour)
+	for name, late := range map[string][]byte{
+		"no fault, before since": tankMsg(t, a.Add(-30*time.Second), nil),
+		"an older since":         tankMsg(t, a.Add(-30*time.Second), &older),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, at(time.Hour))
+			r.events(lostMsg(t, a))
+			r.tank(late, false)
+			id := tankLostID(right, a)
+			if rec := r.f.record(t, id); rec.EndedAt != nil {
+				t.Fatalf("closed by a message from before it began: %+v", rec)
+			}
+			r.f.set(at(3 * time.Hour))
+			r.tank(tankMsg(t, at(2*time.Hour), nil), false)
+			if rec := r.f.record(t, id); rec.EndedAt == nil || !rec.EndedAt.Equal(at(2*time.Hour)) {
+				t.Errorf("later fault-free sweep didn't close it: %+v", rec)
+			}
+		})
+	}
+}
+
+// An open spell past openRecordLimit is forgotten whole: a later orphan
+// close must not append a blank record (#102).
+func TestPrunedSpellLeavesNoBlankRecord(t *testing.T) {
+	a := at(time.Minute)
+	r := newRig(t, at(time.Hour))
+	r.events(lostMsg(t, a))
+	r.f.set(a.Add(openRecordLimit + time.Hour))
+	r.events(golden(t, "event-continuous-flow-started.golden")) // prunes
+	r.f.mu.Lock()
+	r.f.records = nil // the bounded log has long since evicted it
+	r.f.mu.Unlock()
+	r.tank(tankMsg(t, r.f.Now(), nil), false)
+	for _, rec := range r.f.records {
+		if rec.Type == "" || rec.StartedAt.IsZero() {
+			t.Errorf("blank record appended: %+v", rec)
+		}
+	}
+}

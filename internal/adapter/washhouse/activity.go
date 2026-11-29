@@ -49,8 +49,9 @@ func (a *Adapter) upsertRecord(id string, rec model.ActivityRecord, ended bool, 
 		cp = rec
 		cp.ID = id
 	}
+	// Our copy's Meta is ours alone: the log clones what it stores.
+	cp.Meta = maps.Clone(cp.Meta)
 	update(&cp)
-	cp.Meta = maps.Clone(cp.Meta) // the log's record must not share our map
 	a.engine.UpsertActivity(cp, update)
 	if ended {
 		delete(ex, id)
@@ -60,6 +61,11 @@ func (a *Adapter) upsertRecord(id string, rec model.ActivityRecord, ended bool, 
 	for k, r := range ex {
 		if now.Sub(r.StartedAt) > openRecordLimit {
 			delete(ex, k)
+			for dev, since := range a.tracker.lostOpen {
+				if k == tankLostID(dev, since) {
+					delete(a.tracker.lostOpen, dev)
+				}
+			}
 		}
 	}
 }
@@ -131,7 +137,17 @@ func (a *Adapter) tankActivity(t wire.Tank) {
 // at clearedAt, when the fault cleared.
 func (a *Adapter) closeOrphan(deviceID string, since *time.Time, clearedAt, now time.Time) {
 	open, ok := a.tracker.lostOpen[deviceID]
-	if !ok || (since != nil && since.Equal(open)) {
+	if !ok {
+		return
+	}
+	// Only something after the open spell began can end it: a tank message
+	// from before the spell (no fault yet, or an older since) can be handled
+	// after tank_lost, since paho doesn't order across topics.
+	if (since != nil && !since.After(open)) || (since == nil && !clearedAt.After(open)) {
+		return
+	}
+	if _, kept := a.tracker.extras[tankLostID(deviceID, open)]; !kept {
+		delete(a.tracker.lostOpen, deviceID) // its copy is gone: nothing to close
 		return
 	}
 	end, by := clearedAt, "fault_cleared"

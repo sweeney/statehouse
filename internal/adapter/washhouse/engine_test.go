@@ -1,9 +1,12 @@
 package washhouse
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
+
+	wire "github.com/sweeney/common/wire/washhouse"
 
 	"github.com/sweeney/statehouse/internal/config"
 	"github.com/sweeney/statehouse/internal/model"
@@ -84,4 +87,33 @@ func TestLostRecordSurvivesLogEviction(t *testing.T) {
 		lost[0].Meta["reason"] != "probes" || lost[0].Meta["errors"] != "not_present=5" {
 		t.Fatalf("lost records = %+v", lost)
 	}
+}
+
+// Records' Meta maps must not be shared between the log and its readers:
+// a draw updates its record at every litre, and a reader (the HTTP
+// handler) encodes Meta outside the log's lock. Run with -race (#102).
+func TestActivityMetaNotShared(t *testing.T) {
+	cfg := config.Default()
+	store := state.NewStore()
+	clock := testutil.NewFakeClock(time.Date(2001, 1, 1, 0, 36, 0, 0, time.UTC))
+	engine := state.NewEngine(cfg, store, clock)
+	a := New(engine, base, nil)
+	a.HandleMessage(base+"/status", statusMsg(t, wire.StatusHeartbeat, true, true, clock.Now()), true)
+	a.HandleMessage(base+"/events", started(t, active(drawID, t0, t0, 1)), false)
+	a.HandleMessage(base+"/events", golden(t, "event-tank-lost.golden"), false)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			for _, r := range store.RecentActivity(state.ActivityLogSize) {
+				_, _ = json.Marshal(r.Meta)
+			}
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		a.HandleMessage(base+"/events", updated(t, active(drawID, t0, t0.Add(time.Duration(i)*time.Second), float64(i))), false)
+		a.HandleMessage(base+"/events", golden(t, "event-tank-lost.golden"), false) // redelivered
+	}
+	<-done
 }

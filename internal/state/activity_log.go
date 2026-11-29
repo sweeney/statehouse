@@ -1,6 +1,7 @@
 package state
 
 import (
+	"maps"
 	"sync"
 
 	"github.com/sweeney/statehouse/internal/model"
@@ -21,9 +22,15 @@ type activityLog struct {
 func newActivityLog() *activityLog { return &activityLog{} }
 
 // Append adds r to the log, evicting the oldest entry when full.
+//
+// The log owns its records' Meta maps: it stores a copy, and Recent hands
+// out copies, so an update (under the lock) never races a reader encoding
+// Meta outside it. A shallow copy is enough: updates replace Meta values,
+// never mutate them.
 func (l *activityLog) Append(r model.ActivityRecord) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	r.Meta = maps.Clone(r.Meta)
 	l.buf[l.head] = r
 	l.head = (l.head + 1) % ActivityLogSize
 	if l.count < ActivityLogSize {
@@ -59,6 +66,7 @@ func (l *activityLog) Upsert(r model.ActivityRecord, fn func(*model.ActivityReco
 			return
 		}
 	}
+	r.Meta = maps.Clone(r.Meta)
 	l.buf[l.head] = r
 	l.head = (l.head + 1) % ActivityLogSize
 	if l.count < ActivityLogSize {
@@ -77,6 +85,7 @@ func (l *activityLog) Recent(limit int) []model.ActivityRecord {
 	for i := 0; i < limit; i++ {
 		idx := (l.head - 1 - i + ActivityLogSize) % ActivityLogSize
 		out[i] = l.buf[idx]
+		out[i].Meta = maps.Clone(out[i].Meta)
 	}
 	return out
 }
