@@ -870,7 +870,7 @@ func (e *Engine) emitCycleStarted(id string, profile device.Profile, ts time.Tim
 		t = model.EvtCycleStarted
 	case device.ClassContinuous:
 		t = model.EvtContinuousCycleStarted
-	case device.ClassBinaryState:
+	case device.ClassBinaryState, device.ClassScheduledBinary:
 		t = model.EvtCycleStarted
 	}
 	e.emitDerived(model.DerivedEvent{
@@ -887,7 +887,7 @@ func (e *Engine) emitCycleFinished(id string, profile device.Profile, ts time.Ti
 		t = model.EvtCycleFinished
 	case device.ClassContinuous:
 		t = model.EvtContinuousCycleFinished
-	case device.ClassBinaryState:
+	case device.ClassBinaryState, device.ClassScheduledBinary:
 		t = model.EvtCycleFinished
 	}
 	ev := model.DerivedEvent{

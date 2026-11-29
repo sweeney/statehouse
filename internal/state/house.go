@@ -69,8 +69,10 @@ func DeriveHouseState(now time.Time, cfg config.HouseConfig, devices map[string]
 
 	for _, d := range devices {
 		// continuous_power_device compressor cycles are background
-		// operation; exclude them from house-level active counts.
-		if d.Class != device.ClassContinuous && isActiveDeviceState(d.Activity.State) {
+		// operation, and a scheduled_binary_device runs on a timer;
+		// exclude them from house-level active counts.
+		if d.Class != device.ClassContinuous && d.Class != device.ClassScheduledBinary &&
+			isActiveDeviceState(d.Activity.State) {
 			activeCount++
 			activeDevices = append(activeDevices, d.ID)
 		}

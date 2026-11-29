@@ -149,6 +149,12 @@ classify an unconfigured device), `default_thresholds`, `energy_strategy`
 - `binary_state_device`: state-only devices such as boiler relays and contact
   sensors. The sustained-for windows debounce short blips; a source that
   already debounces upstream (like boiler-sensor) can use `0s`.
+- `scheduled_binary_device`: a binary-state device switched by a timer, not
+  by people, such as a boiler programmer's hot water and heating channels.
+  It behaves exactly as `binary_state_device` (activity and cycles from the
+  ON/OFF state, the same thresholds and staleness) but never counts towards
+  occupancy or the house's active devices, so a timed run doesn't look like
+  someone home. With no entry here its sustained-for windows are `0s`.
 - `environmental_sensor`: climate, air-quality and illuminance sensors.
   Measurement-only: no cycles; activity stays "reporting" while the device
   transmits.
