@@ -385,8 +385,9 @@ Available adapters today:
   hot water draws and cylinder estimates on `{base}/state`, `{base}/tank/+`,
   `{base}/events` and `{base}/status` (base `water/hot`). Every hot water
   draw is a `hot_water_draw` activity signal and record from `started_at` to
-  `ended_at`, so it counts as presence; cylinder devices follow (issue #97).
-  Off by default.
+  `ended_at`, so it counts as presence. Continuous flow and a cylinder lost
+  until restored are activity records only. The hot water system and its
+  cylinders are devices once configured (issue #97). Off by default.
 
 Device classes today:
 

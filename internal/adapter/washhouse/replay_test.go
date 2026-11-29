@@ -146,10 +146,26 @@ func TestReplayFixtures(t *testing.T) {
 			if len(r.f.signals) == 0 && !r.f.last().Equal(latest) {
 				t.Errorf("last activity %v, want the last ended_at %v", r.f.last(), latest)
 			}
-			if n := len(r.f.records); n != len(ends)+len(r.f.signals) {
-				t.Errorf("records = %d, want one per draw (%d ended, %d open)", n, len(ends), len(r.f.signals))
+			draws, extras := 0, map[string]int{}
+			for _, rec := range r.f.records {
+				if rec.Type == signalType {
+					draws++
+				} else {
+					extras[rec.Type]++
+				}
 			}
-			t.Logf("%d draws; %d closed from State first", len(ends), r.logs.count(msgDrawCut))
+			if draws != len(ends)+len(r.f.signals) {
+				t.Errorf("draw records = %d, want one per draw (%d ended, %d open)", draws, len(ends), len(r.f.signals))
+			}
+			for typ := range extras {
+				if typ != typeContinuousFlow && typ != typeTankLost {
+					t.Errorf("unexpected record type %q", typ)
+				}
+			}
+			if name == "right-bus-lost" && extras[typeTankLost] != 1 {
+				t.Errorf("cylinder-lost records = %d, want 1 for the incident", extras[typeTankLost])
+			}
+			t.Logf("%d draws; %d closed from State first; extras %v", len(ends), r.logs.count(msgDrawCut), extras)
 		})
 	}
 }

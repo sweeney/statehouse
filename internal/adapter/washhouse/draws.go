@@ -102,10 +102,11 @@ type drawTracker struct {
 	status      washhouseStatus
 	pending     *wire.State // a State held until status is known
 	lastStateAt time.Time   // newest State timestamp applied
+	extras      extraRecords
 }
 
 func newDrawTracker() drawTracker {
-	return drawTracker{draws: map[string]*draw{}}
+	return drawTracker{draws: map[string]*draw{}, extras: extraRecords{}}
 }
 
 // clamp keeps a washhouse time sane and never ahead of statehouse's now:
@@ -129,6 +130,12 @@ func (a *Adapter) handleEvent(e wire.Event) {
 		a.drawEnded(*e.DrawEnded, now)
 	case wire.EventDrawBalanced:
 		a.drawBalanced(*e.DrawBalanced)
+	case wire.EventContinuousFlowStarted, wire.EventContinuousFlowEnded:
+		a.continuousFlow(*e.ContinuousFlow, e.Event == wire.EventContinuousFlowEnded, now)
+	case wire.EventTankLost:
+		a.tankLost(*e.TankLost, now)
+	case wire.EventTankRestored:
+		a.tankRestored(*e.TankRestored, e.Timestamp.Time, now)
 	}
 	a.pruneDraws(now)
 }
