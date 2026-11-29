@@ -20,6 +20,10 @@ import (
 //
 //	washreplay -config testdata/behaviour.example.json -wire testdata/fixtures/NAME.log.gz
 //
+// tanktemp-reboot-mid-shower.wire.gz is tanktemp's (#99 review): a real
+// shower with a synthetic tanktemp restart in it, through washreplay -wire
+// the same way, fake-epoch and scrubbed.
+//
 // washreplay prints no status, so each replay starts with a HEARTBEAT.
 
 type wireMsg struct {
@@ -91,7 +95,7 @@ func drawsEnded(t *testing.T, msgs []wireMsg) []endedDraw {
 	return out
 }
 
-var replayFixtures = []string{"shower-layered", "bath-87", "bath-in-reheat", "taps-small", "creep-evening", "right-bus-lost"}
+var replayFixtures = []string{"shower-layered", "bath-87", "bath-in-reheat", "taps-small", "creep-evening", "right-bus-lost", "tanktemp-reboot-mid-shower"}
 
 // Every fixture decodes with no refusal, and every draw it ends is presence
 // from started_at to ended_at, in one record with draw_ended's figures.
@@ -150,7 +154,7 @@ func TestReplayFixtures(t *testing.T) {
 // adapter from the retained State part-way through each draw, then carry
 // on. The draw is held at once from started_at and ends at ended_at.
 func TestReplayRestartMidDraw(t *testing.T) {
-	for _, name := range []string{"shower-layered", "bath-87", "taps-small"} {
+	for _, name := range []string{"shower-layered", "bath-87", "taps-small", "tanktemp-reboot-mid-shower"} {
 		msgs := loadWire(t, name)
 		for _, d := range drawsEnded(t, msgs) {
 			mid := d.start.Add(d.end.Sub(d.start) / 2)
