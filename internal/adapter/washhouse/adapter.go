@@ -18,15 +18,18 @@
 // to tanktemp and the tanktemp adapter.
 //
 // Phase 0 of #97: this adapter decodes and logs only. A message the strict
-// decoders refuse is dropped and logged at warn, once per topic until it
-// decodes again (a retained one comes back at every republish); an event type it doesn't
-// know (ErrUnknownEvent, additive in v1) at debug. Draws, devices and
-// availability come in later phases.
+// decoders refuse is dropped and logged at warn once per topic, then at
+// debug until the topic decodes again, since a retained one comes back at
+// every republish. At most 64 refused tank topics are remembered, as
+// tank/+ is open. An event type it doesn't know (ErrUnknownEvent, additive
+// in v1) is logged at debug. Draws, devices and availability come in later
+// phases.
 package washhouse
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -48,7 +51,7 @@ const (
 	msgRefused      = "washhouse message refused"
 	msgUnknownEvent = "washhouse event not known; ignored"
 	msgRecovered    = "washhouse topic decoding again"
-	msgRefusedFull  = "washhouse refused-topic memory full; further tank refusals at debug"
+	msgRefusedFull  = "washhouse refused-topic memory full; further new tank refusals at debug"
 )
 
 // maxRefusedTopics caps how many refused tank topics are remembered.
@@ -61,12 +64,12 @@ type Adapter struct {
 	logger *slog.Logger
 
 	mu sync.Mutex
-	// refused is each refused topic's last error, so a retained message
-	// that keeps being republished warns once, not every 30 s. At most
-	// maxRefusedTopics tank topics, plus the three fixed ones.
-	refused map[string]string
-	// refusedFull is set once the cap has been announced.
-	refusedFull bool
+	// fixedRefused and tankRefused hold each refused topic's last error,
+	// so a retained message that keeps being republished warns once, not
+	// every 30 s. tankRefused holds at most maxRefusedTopics.
+	fixedRefused  map[string]string
+	tankRefused   map[string]string
+	announcedFull bool // the tank cap's warning, once per process
 }
 
 // New returns an adapter for washhouse under base ("" means DefaultBase).
@@ -78,7 +81,8 @@ func New(engine *state.Engine, base string, logger *slog.Logger) *Adapter {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Adapter{engine: engine, base: base, logger: logger, refused: map[string]string{}}
+	return &Adapter{engine: engine, base: base, logger: logger,
+		fixedRefused: map[string]string{}, tankRefused: map[string]string{}}
 }
 
 // Name implements adapter.Adapter.
@@ -121,7 +125,7 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 		var t wire.Tank
 		if t, err = wire.DecodeTank(payload); err == nil {
 			if t.DeviceID != deviceID {
-				err = errors.New("device_id " + t.DeviceID + " isn't the topic's " + deviceID)
+				err = fmt.Errorf("device_id %q isn't the topic's %q", t.DeviceID, deviceID)
 			} else {
 				attrs = append(attrs, "device_id", t.DeviceID, "state", t.State)
 			}
@@ -141,32 +145,35 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 		}
 	}
 	if err != nil {
-		a.noteRefused(topic, err)
+		a.noteRefused(kind, topic, err)
 		return
 	}
-	a.noteDecoded(topic)
+	a.noteDecoded(kind, topic)
 	a.logger.Debug(msgReceived, attrs...)
 }
 
 // noteRefused warns the first time a topic is refused, and logs later
 // refusals of it at debug until it decodes again. It keys on the topic, not
 // the error text, which can carry values that change at every republish.
-// Past maxRefusedTopics tank topics, a new one isn't remembered and is
-// logged at debug only, since tank/+ lets anything published under it reach
-// here. state, events and status are exempt, so they always warn.
-func (a *Adapter) noteRefused(topic string, err error) {
+//
+// state, events and status are always remembered, so they always warn. Tank
+// topics are open (tank/+ lets anything published under it reach here), so
+// at most maxRefusedTopics are remembered; past that a new one is logged at
+// debug, and the first time that happens a warning says so.
+func (a *Adapter) noteRefused(kind, topic string, err error) {
 	a.mu.Lock()
-	_, repeat := a.refused[topic]
-	// The three fixed topics are always remembered; only tank topics,
-	// which are open, count against the cap.
-	full := !repeat && strings.Contains(topic, "/tank/") && a.tankRefusals() >= maxRefusedTopics
-	if !full {
-		a.refused[topic] = err.Error()
+	m := a.fixedRefused
+	if kind == "tank" {
+		m = a.tankRefused
 	}
-	// Say once why the warnings stop; re-armed when a tank topic recovers.
-	announce := full && !a.refusedFull
+	_, repeat := m[topic]
+	full := !repeat && kind == "tank" && len(m) >= maxRefusedTopics
+	if !full {
+		m[topic] = err.Error()
+	}
+	announce := full && !a.announcedFull
 	if full {
-		a.refusedFull = true
+		a.announcedFull = true
 	}
 	a.mu.Unlock()
 	if announce {
@@ -179,25 +186,15 @@ func (a *Adapter) noteRefused(topic string, err error) {
 	a.logger.Log(context.Background(), level, msgRefused, "topic", topic, "error", err)
 }
 
-// tankRefusals counts the tank topics remembered. a.mu must be held.
-func (a *Adapter) tankRefusals() int {
-	n := 0
-	for t := range a.refused {
-		if strings.Contains(t, "/tank/") {
-			n++
-		}
-	}
-	return n
-}
-
 // noteDecoded logs at info when a refused topic decodes again.
-func (a *Adapter) noteDecoded(topic string) {
+func (a *Adapter) noteDecoded(kind, topic string) {
 	a.mu.Lock()
-	last, was := a.refused[topic]
-	delete(a.refused, topic)
-	if was && a.tankRefusals() < maxRefusedTopics {
-		a.refusedFull = false
+	m := a.fixedRefused
+	if kind == "tank" {
+		m = a.tankRefused
 	}
+	last, was := m[topic]
+	delete(m, topic)
 	a.mu.Unlock()
 	if was {
 		a.logger.Info(msgRecovered, "topic", topic, "last_error", last)

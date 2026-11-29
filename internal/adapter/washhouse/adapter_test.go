@@ -278,8 +278,9 @@ func (h *captureHandler) atLeast(l slog.Level) []record {
 }
 
 // A refused retained message comes back at every republish (about every
-// 30 s). It warns once per topic per error, then debugs until the topic
-// decodes again, which is logged at info; a later refusal warns again.
+// 30 s). It warns once per topic, whatever the error, then logs at debug
+// until the topic decodes again, which is logged at info; a later refusal
+// warns again.
 func TestRefusalWarnsOncePerTopic(t *testing.T) {
 	logs := &captureHandler{}
 	a := New(nil, base, slog.New(logs))
@@ -337,7 +338,7 @@ func TestRefusedTopicsCapped(t *testing.T) {
 		a.HandleMessage(fmt.Sprintf("%s/tank/junk%d", base, i), []byte("{"), true)
 	}
 	a.mu.Lock()
-	n := len(a.refused)
+	n := len(a.tankRefused)
 	a.mu.Unlock()
 	if n > maxRefusedTopics {
 		t.Errorf("tracked %d refused topics, want at most %d", n, maxRefusedTopics)
@@ -385,5 +386,49 @@ func TestFixedTopicsWarnPastCap(t *testing.T) {
 		if len(logs.atLeast(slog.LevelWarn)) != before+1 {
 			t.Errorf("%s refused past the cap did not warn", topic)
 		}
+	}
+}
+
+// Whether a topic is a tank topic comes from routing, not from its text: a
+// base containing "/tank/" mustn't make state count against the cap (#98).
+func TestFixedTopicsWarnPastCapWithTankInBase(t *testing.T) {
+	const b = "site/tank/hot"
+	logs := &captureHandler{}
+	a := New(nil, b, slog.New(logs))
+	for i := 0; i < maxRefusedTopics; i++ {
+		a.HandleMessage(fmt.Sprintf("%s/tank/j%d", b, i), []byte("{"), true)
+	}
+	before := len(logs.atLeast(slog.LevelWarn))
+	a.HandleMessage(b+"/state", []byte("{"), true)
+	if r, _ := logs.first(msgRefused); logs.count(msgRefusedFull) != 0 || len(logs.atLeast(slog.LevelWarn)) != before+1 {
+		t.Errorf("state refused past the cap: warnings %d -> %d, cap-full %d (first %v)",
+			before, len(logs.atLeast(slog.LevelWarn)), logs.count(msgRefusedFull), r)
+	}
+	if last := logs.all()[len(logs.all())-1]; last.msg != msgRefused || last.level != slog.LevelWarn {
+		t.Errorf("last log = %v, want a warn refusal of state", last)
+	}
+}
+
+// The cap-full warning comes once per process, however often a tank topic
+// recovers and junk refills the freed slot.
+func TestRefusedFullAnnouncedOnce(t *testing.T) {
+	logs := &captureHandler{}
+	a := New(nil, base, slog.New(logs))
+	right := base + "/tank/hot_water_cylinder_right" // tank-cooling's
+	good := golden(t, "tank-cooling.golden")
+	a.HandleMessage(right, []byte("{"), true)
+	for i := 1; i < maxRefusedTopics; i++ {
+		a.HandleMessage(fmt.Sprintf("%s/tank/junk%d", base, i), []byte("{"), true)
+	}
+	for i := 0; i < 5; i++ {
+		a.HandleMessage(fmt.Sprintf("%s/tank/over%d", base, i), []byte("{"), true) // past the cap
+		a.HandleMessage(right, good, true)                                         // frees a slot
+		a.HandleMessage(right, []byte("{"), true)                                  // takes it again
+	}
+	if n := logs.count(msgRefusedFull); n != 1 {
+		t.Errorf("cap-full warnings = %d, want 1", n)
+	}
+	if n := logs.count(msgRecovered); n != 5 {
+		t.Errorf("recoveries = %d, want 5", n)
 	}
 }
