@@ -667,3 +667,24 @@ func TestFrozenRetainedStateRecordsOnce(t *testing.T) {
 		t.Errorf("cut logged %d times, want 1", n)
 	}
 }
+
+// The frozen-State ignore is judged on washhouse's clock, the pruning on
+// statehouse's. With washhouse a minute ahead, there must be no moment
+// where the draw is forgotten but its frozen State still counts (#99).
+func TestFrozenRetainedStateWithClockSkew(t *testing.T) {
+	const skew = time.Minute // washhouse ahead
+	r := newRig(t, at(time.Second))
+	r.online()
+	r.events(started(t, active(drawID, t0, t0, 1)))
+	ad := active(drawID, t0, at(20*time.Second).Add(skew), 3)
+	frozen := stateMsg(t, at(25*time.Second).Add(skew), &ad)
+	r.f.set(at(25 * time.Second))
+	r.state(frozen, false)
+	r.status(wire.LWT(), false)
+	// Just past the prune: the draw is forgotten.
+	r.f.set(at(25*time.Second + keepEnded + time.Second))
+	r.events(ended(t, "other", r.f.Now().Add(-2*time.Minute), r.f.Now().Add(-time.Minute), 1))
+	r.status(wire.LWT(), true)
+	r.state(frozen, true)
+	r.f.record(t, drawID) // exactly one
+}
