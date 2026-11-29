@@ -23,6 +23,12 @@ const (
 	// contact sensor, a motion sensor, a smart switch reporting
 	// state without power. Activity derives from State, not PowerW.
 	ClassBinaryState = "binary_state_device"
+	// ClassScheduledBinary is a binary-state device switched by a timer, not
+	// by people: a boiler programmer's hot water and heating channels. It
+	// behaves exactly as ClassBinaryState (activity and cycles from State)
+	// but is never occupancy-relevant and never counts as an active device,
+	// so a timed run doesn't look like someone home (#97 phase 5).
+	ClassScheduledBinary = "scheduled_binary_device"
 	// ClassEnvironmentalSensor covers measurement-only devices (climate,
 	// air quality, illuminance, Zigbee TH sensors) that have no
 	// behavioural state. Activity stays at "reporting" once the engine
@@ -103,6 +109,20 @@ func IsPassiveSensor(class string) bool {
 		class == ClassEnergyMeter || class == ClassFireAlarm ||
 		class == ClassApplianceProbe ||
 		class == ClassHotWaterSystem || class == ClassHotWaterCylinder
+}
+
+// IsBinaryState reports whether class drives activity off Reading.State
+// (ON/OFF) rather than power.
+func IsBinaryState(class string) bool {
+	return class == ClassBinaryState || class == ClassScheduledBinary
+}
+
+// CountsAsActiveDevice reports whether a device of class, while active,
+// counts towards the house's active devices (house.active_devices and the
+// summary's active_count). A fridge's compressor cycles are background
+// operation, and a boiler channel runs on a timer.
+func CountsAsActiveDevice(class string) bool {
+	return class != ClassContinuous && class != ClassScheduledBinary
 }
 
 // Resolution describes which config path classified this device.

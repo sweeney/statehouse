@@ -29,7 +29,7 @@ func cycleTypeForClass(class string) string {
 		return "appliance_cycle"
 	case device.ClassContinuous:
 		return "compressor_cycle"
-	case device.ClassBinaryState:
+	case device.ClassBinaryState, device.ClassScheduledBinary:
 		return "binary_cycle"
 	default:
 		return "unknown"
@@ -410,7 +410,7 @@ func buildSummary(devices map[string]DeviceResponse) SummaryResponse {
 		if d.Availability == model.AvailabilityOnline {
 			s.OnlineCount++
 		}
-		if d.Class != device.ClassContinuous && activeActivityStates[d.Activity.State] {
+		if device.CountsAsActiveDevice(d.Class) && activeActivityStates[d.Activity.State] {
 			s.ActiveCount++
 		}
 		if len(d.Warnings) > 0 {

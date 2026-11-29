@@ -9,7 +9,7 @@ func StalenessSecondsForClass(class string, override *int) float64 {
 	switch class {
 	case ClassShortBurst, ClassCyclePower, ClassContinuous, ClassMedia:
 		return 900
-	case ClassBinaryState:
+	case ClassBinaryState, ClassScheduledBinary:
 		return 3600
 	case ClassHotWaterSystem, ClassHotWaterCylinder:
 		// washhouse refreshes about every 30 s but can hold State for

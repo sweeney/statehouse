@@ -939,7 +939,7 @@ components:
           type: integer
         active_count:
           type: integer
-          description: Devices currently in an active state (excludes continuous devices).
+          description: Devices currently in an active state (excludes continuous and scheduled devices).
         warning_count:
           type: integer
           description: Devices with at least one active warning.

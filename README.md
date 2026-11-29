@@ -399,6 +399,10 @@ Device classes today:
   sensors, switches that report ON/OFF without power. Activity
   derives from `Reading.State` not power; cycles record duration
   but no energy.
+- `scheduled_binary_device` — a `binary_state_device` switched by a timer
+  rather than by people (a boiler programmer's hot water and heating
+  channels). Same activity and cycles, but never occupancy and never an
+  active device.
 - `environmental_sensor` — measurement-only climate/air-quality/illuminance
   devices. No cycle, no activity machine — `Activity` stays at `reporting`
   while the device transmits. Temp / humidity / battery flow into the device

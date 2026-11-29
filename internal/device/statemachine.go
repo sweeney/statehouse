@@ -119,7 +119,7 @@ func (r *Runtime) OnReading(at time.Time, reading model.Reading) Outcome {
 
 	// Binary-state devices drive activity off Reading.State, not power.
 	// Dispatch them first so the power-based fallthrough doesn't kick.
-	if r.Profile.Class == ClassBinaryState {
+	if IsBinaryState(r.Profile.Class) {
 		if reading.State != nil {
 			r.stepBinary(at, *reading.State, &out)
 		}
