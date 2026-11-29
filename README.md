@@ -383,8 +383,10 @@ Available adapters today:
   engine device. Off by default.
 - `internal/adapter/washhouse` — [sweeney/washhouse](https://github.com/sweeney/washhouse)
   hot water draws and cylinder estimates on `{base}/state`, `{base}/tank/+`,
-  `{base}/events` and `{base}/status` (base `water/hot`). It decodes and logs
-  only so far; draws as occupancy follow (issue #97). Off by default.
+  `{base}/events` and `{base}/status` (base `water/hot`). Every hot water
+  draw is a `hot_water_draw` activity signal and record from `started_at` to
+  `ended_at`, so it counts as presence; cylinder devices follow (issue #97).
+  Off by default.
 
 Device classes today:
 

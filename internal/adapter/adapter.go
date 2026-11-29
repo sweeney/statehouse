@@ -33,3 +33,21 @@ type Adapter interface {
 	// broker's inbound stream.
 	HandleMessage(topic string, payload []byte, retained bool)
 }
+
+// QoSSubscriber is implemented by an adapter that wants a subscription QoS
+// other than 0 for some of its filters, for example a publisher's QoS 1
+// event stream. The session is clean, so QoS 1 protects messages in
+// flight, not ones published while statehouse is disconnected.
+type QoSSubscriber interface {
+	QoS(filter string) byte
+}
+
+// QoSFor is the QoS to subscribe to filter with: the adapter's choice if it
+// is a QoSSubscriber, clamped to 2, otherwise 0.
+func QoSFor(a Adapter, filter string) byte {
+	q, ok := a.(QoSSubscriber)
+	if !ok {
+		return 0
+	}
+	return min(q.QoS(filter), 2)
+}

@@ -138,7 +138,7 @@ func main() {
 	}
 	for _, a := range adapters {
 		for _, filter := range a.Subscriptions() {
-			if err := mqttClient.Subscribe(filter, 0, a.HandleMessage); err != nil {
+			if err := mqttClient.Subscribe(filter, adapter.QoSFor(a, filter), a.HandleMessage); err != nil {
 				logger.Warn("mqtt subscribe failed", "adapter", a.Name(), "topic", filter, "error", err)
 			}
 		}

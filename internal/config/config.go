@@ -332,9 +332,9 @@ func (t TanktempConfig) IsEnabled() bool {
 // {base}/tank/+, {base}/events and {base}/status, never {base}/#, since
 // {base}/tanktemp/ is tanktemp's. BaseTopic defaults to "water/hot", and
 // must not overlap tanktemp's (AdaptersConfig.validate). Off by default.
-// Safe to switch on while it only decodes and logs (#97 phase 0); from
-// phase 2 the devices namespace needs the system device and the cylinders
-// as washhouse devices first.
+// Switched on, every hot water draw counts as presence (#97 phase 1),
+// which needs no devices entries; from phase 2 the devices namespace needs
+// the system device and the cylinders as washhouse devices first.
 type WashhouseConfig struct {
 	Enabled   *bool  `yaml:"enabled"    json:"enabled,omitempty"`
 	BaseTopic string `yaml:"base_topic" json:"base_topic,omitempty"`
