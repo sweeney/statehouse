@@ -212,6 +212,7 @@ type AdaptersConfig struct {
 	Meter       MeterConfig       `yaml:"meter"       json:"meter,omitempty"`
 	Intercom    IntercomConfig    `yaml:"intercom"    json:"intercom,omitempty"`
 	Tanktemp    TanktempConfig    `yaml:"tanktemp"    json:"tanktemp,omitempty"`
+	Washhouse   WashhouseConfig   `yaml:"washhouse"   json:"washhouse,omitempty"`
 }
 
 // Zigbee2MQTTConfig configures the Zigbee2MQTT adapter.
@@ -324,6 +325,25 @@ func (t TanktempConfig) IsEnabled() bool {
 		return false
 	}
 	return *t.Enabled
+}
+
+// WashhouseConfig configures the sweeney/washhouse adapter for hot water
+// draws and the cylinders' estimates. It subscribes to {base}/state,
+// {base}/tank/+, {base}/events and {base}/status, never {base}/#, since
+// {base}/tanktemp/ is tanktemp's. BaseTopic defaults to "water/hot". Off by
+// default: switch it on only once the devices namespace has the system
+// device and the cylinders as washhouse devices.
+type WashhouseConfig struct {
+	Enabled   *bool  `yaml:"enabled"    json:"enabled,omitempty"`
+	BaseTopic string `yaml:"base_topic" json:"base_topic,omitempty"`
+}
+
+// IsEnabled reports whether the adapter is on. It defaults to false.
+func (w WashhouseConfig) IsEnabled() bool {
+	if w.Enabled == nil {
+		return false
+	}
+	return *w.Enabled
 }
 
 type HTTPConfig struct {
@@ -482,6 +502,8 @@ func (a *AdaptersConfig) fillDefaults() {
 		{&a.Intercom.BaseTopic, "asterisk"},
 		// Mirrors tanktemp.DefaultBase; config must not import an adapter.
 		{&a.Tanktemp.BaseTopic, "water/hot/tanktemp"},
+		// Mirrors washhouse.DefaultBase.
+		{&a.Washhouse.BaseTopic, "water/hot"},
 	} {
 		if *f.topic == "" {
 			*f.topic = f.def

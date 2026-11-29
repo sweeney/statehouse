@@ -381,6 +381,10 @@ Available adapters today:
   `appliance_probe` device per probe (`primary` = `<cylinder id>.<position>`);
   the cylinder itself is a `telemetry: false` devices entry and never an
   engine device. Off by default.
+- `internal/adapter/washhouse` — [sweeney/washhouse](https://github.com/sweeney/washhouse)
+  hot water draws and cylinder estimates on `{base}/state`, `{base}/tank/+`,
+  `{base}/events` and `{base}/status` (base `water/hot`). It decodes and logs
+  only so far; draws as occupancy follow (issue #97). Off by default.
 
 Device classes today:
 
@@ -420,6 +424,7 @@ Device classes today:
 - `internal/adapter/meter` — Glow/SMETS2 smart meter adapter.
 - `internal/adapter/intercom` — Asterisk-via-MQTT intercom adapter.
 - `internal/adapter/tanktemp` — sweeney/tanktemp hot water cylinder adapter.
+- `internal/adapter/washhouse` — sweeney/washhouse hot water adapter.
 - `internal/config` — YAML config + defaults.
 - `internal/origin` — browser-origin allowlist: compiling and matching.
 - `internal/model` — canonical data types (Reading, Device, Event,

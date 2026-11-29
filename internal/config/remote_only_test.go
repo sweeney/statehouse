@@ -17,6 +17,7 @@ func TestLoadRejectsRemoteOnlySections(t *testing.T) {
 		key, yaml, namespace string
 	}{
 		{"adapters", "adapters:\n  tanktemp:\n    enabled: true\n", "statehouse_behaviour"},
+		{"adapters", "adapters:\n  washhouse:\n    enabled: true\n", "statehouse_behaviour"},
 		{"energy", "energy:\n  divergence_warning_pct: 20\n", "statehouse_behaviour"},
 		{"availability", "availability:\n  offline_debounce: 30s\n", "statehouse_behaviour"},
 		{"house", "house:\n  quiet_after: 30m\n", "statehouse_behaviour"},
@@ -161,6 +162,7 @@ func TestApplyRemoteFillsAdapterBaseTopicDefaults(t *testing.T) {
 		"meter":       cfg.Adapters.Meter.BaseTopic,
 		"intercom":    cfg.Adapters.Intercom.BaseTopic,
 		"tanktemp":    cfg.Adapters.Tanktemp.BaseTopic,
+		"washhouse":   cfg.Adapters.Washhouse.BaseTopic,
 	}
 	defaults := map[string]string{
 		"zigbee2mqtt": "zigbee2mqtt",
@@ -170,6 +172,7 @@ func TestApplyRemoteFillsAdapterBaseTopicDefaults(t *testing.T) {
 		"meter":       "energy",
 		"intercom":    "asterisk",
 		"tanktemp":    "water/hot/tanktemp",
+		"washhouse":   "water/hot",
 	}
 	for name, got := range want {
 		if got != defaults[name] {

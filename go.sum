@@ -33,6 +33,8 @@ github.com/sweeney/common/remoteconfig v0.2.0 h1:g4UIT5dM2rXAi2US72CwaUGmcGKNgou
 github.com/sweeney/common/remoteconfig v0.2.0/go.mod h1:3dPRbqk07XHF+GboSSM/k+cynJ3DS/H5YnMqLrMXfaQ=
 github.com/sweeney/common/web v0.2.0 h1:LnlX9fpg/hMpVMDjqcttWMh6lN4uFzVsdk6vu8IQpBI=
 github.com/sweeney/common/web v0.2.0/go.mod h1:Eol05LCMORsBfLsIXh7QX2tRtgGa8NsMHg+8wbPe/HU=
+github.com/sweeney/common/wire v0.2.0 h1:0hBYzAJiWxqiBe5S4I7bAfQe90mCn1wDOVngV12xk+k=
+github.com/sweeney/common/wire v0.2.0/go.mod h1:TkFi8RpOwckTZTqbJasGG75mcJ2I0H3GLtgiA+oz0+g=
 github.com/sweeney/identity/common v0.7.0 h1:jPHgEtsXFaNWZMWbzdwXATkEPR8YzvgXsC0bg1Tqf0Y=
 github.com/sweeney/identity/common v0.7.0/go.mod h1:SBqRGwkatgvnPY91G4CdFzIqYCMogi7PDySYbGIn7FA=
 golang.org/x/net v0.44.0 h1:evd8IRDyfNBMBTTY5XRF1vaZlD+EmWx6x8PkhR04H/I=
