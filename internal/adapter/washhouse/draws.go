@@ -54,6 +54,12 @@ const (
 	// draw_ended, draw_updated or State replay. draw_balanced comes 8-10
 	// min after the end and only updates the record.
 	keepEnded = 2 * time.Hour
+	// staleStateAfter: a State older than this by statehouse's clock is
+	// ignored (a retained one frozen since washhouse stopped). It is judged
+	// on washhouse's clock and pruning on statehouse's, so it sits well
+	// inside keepEnded: a frozen State stops counting before its ended draw
+	// is forgotten, whatever the skew.
+	staleStateAfter = keepEnded - 10*time.Minute
 )
 
 // Why a draw was ended without its draw_ended.
@@ -178,7 +184,7 @@ func statusOf(st wire.Status) washhouseStatus {
 // applyState reconciles draws with a State's active_draw.
 func (a *Adapter) applyState(s wire.State, now time.Time) {
 	t := &a.tracker
-	if now.Sub(s.Timestamp.Time) > keepEnded {
+	if now.Sub(s.Timestamp.Time) > staleStateAfter {
 		// A retained State frozen since washhouse stopped, delivered again
 		// at each reconnect or restart. Anything it names was recorded long
 		// ago, or is gone: recording it again would duplicate it once the
