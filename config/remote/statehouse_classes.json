@@ -72,6 +72,12 @@
       "speakers"
     ]
   },
+  "scheduled_binary_device": {
+    "default_thresholds": {
+      "active_sustained_for": "0s",
+      "inactive_sustained_for": "0s"
+    }
+  },
   "short_burst_power_device": {
     "default_thresholds": {
       "active_above_w": 50,

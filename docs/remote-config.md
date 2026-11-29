@@ -151,10 +151,12 @@ classify an unconfigured device), `default_thresholds`, `energy_strategy`
   already debounces upstream (like boiler-sensor) can use `0s`.
 - `scheduled_binary_device`: a binary-state device switched by a timer, not
   by people, such as a boiler programmer's hot water and heating channels.
-  It behaves exactly as `binary_state_device` (activity and cycles from the
-  ON/OFF state, the same thresholds and staleness) but never counts towards
-  occupancy or the house's active devices, so a timed run doesn't look like
-  someone home. With no entry here its sustained-for windows are `0s`.
+  It behaves as `binary_state_device` (activity and cycles from the ON/OFF
+  state, the same default staleness) but never counts towards occupancy or
+  the house's active devices, so a timed run doesn't look like someone home.
+  Class settings are per class: it does not inherit a `binary_state_device`
+  entry. With no entry of its own its sustained-for windows are `0s`; give
+  it one to match if `binary_state_device` is ever debounced.
 - `environmental_sensor`: climate, air-quality and illuminance sensors.
   Measurement-only: no cycles; activity stays "reporting" while the device
   transmits.
