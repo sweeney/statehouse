@@ -58,7 +58,7 @@ const (
 	// ignored (a retained one frozen since washhouse stopped). It is judged
 	// on washhouse's clock and pruning on statehouse's, so it sits well
 	// inside keepEnded: a frozen State stops counting before its ended draw
-	// is forgotten, whatever the skew.
+	// is forgotten, for any clock skew under 10 min.
 	staleStateAfter = keepEnded - 10*time.Minute
 )
 
