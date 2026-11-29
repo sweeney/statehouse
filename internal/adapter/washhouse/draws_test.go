@@ -605,22 +605,39 @@ func TestDrawsConcurrent(t *testing.T) {
 }
 
 // washhouse confirms a draw a few seconds after its first litre and dates
-// draw_started back to it. A State published in between has active_draw
+// draw_started at that litre (timestamp == started_at, as in
+// event-draw-started.golden). A State published in between has active_draw
 // null and a timestamp after started_at; delivered after draw_started (no
-// cross-topic order), it must not cut the draw. Only a State newer than the
-// confirmation can say the draw is over (#99).
+// cross-topic order), it must not cut the draw. A null active_draw ends a
+// draw only once the State is nullEndAfter past its last litre; a State
+// naming another draw ends it at once (#99).
 func TestStateBeforeConfirmationDoesNotCut(t *testing.T) {
 	r := newRig(t, at(5*time.Second))
 	r.online()
-	ad := active(drawID, t0, t0, 1)
-	r.events(eventMsg(t, wire.Event{Event: wire.EventDrawStarted, Timestamp: wt(at(3 * time.Second)), ActiveDraw: &ad}))
+	r.events(started(t, active(drawID, t0, t0, 1))) // timestamp == started_at
 	r.state(stateMsg(t, at(2*time.Second), nil), false)
+	r.mustOpen(drawID, t0)
+	r.f.set(at(35 * time.Second))
+	r.state(stateMsg(t, at(30*time.Second), nil), false) // the next sweep
 	r.mustOpen(drawID, t0)
 	if n := r.logs.count(msgDrawCut); n != 0 {
 		t.Errorf("cut logged %d times", n)
 	}
-	// A null State after the confirmation does end it, at the last litre.
+	// Past nullEndAfter, a null State ends it, at the last litre.
 	r.f.set(at(70 * time.Second))
 	r.state(stateMsg(t, at(65*time.Second), nil), false)
 	r.mustClosed(drawID, t0)
+}
+
+// A State naming a different draw ends the old one at once.
+func TestStateNamingNextDrawEndsAtOnce(t *testing.T) {
+	r := newRig(t, at(15*time.Second))
+	r.online()
+	r.events(started(t, active(drawID, t0, t0, 1)))
+	next := active("20001231T235443Z-99", at(10*time.Second), at(10*time.Second), 1)
+	r.state(stateMsg(t, at(12*time.Second), &next), false)
+	if _, ok := r.f.signal(drawID); ok {
+		t.Error("old draw still held after a State named the next")
+	}
+	r.mustOpen(next.DrawID, at(10*time.Second))
 }

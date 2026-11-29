@@ -40,6 +40,11 @@ const (
 	// timestamp. Both are washhouse's event time. It follows washhouse's
 	// meter.draw_end (60 s): a draw ends that long after its last litre.
 	runningWithin = 60 * time.Second
+	// nullEndAfter: a State with no active_draw ends an open draw only
+	// once it is this far past the draw's last litre. Confirmation comes by
+	// the next tanktemp sweep (about 30 s at most), and a real end is
+	// meter.draw_end (60 s) after the last litre anyway.
+	nullEndAfter = 45 * time.Second
 	// stateFresh: a State older than this by statehouse's clock is stale.
 	// State refreshes about every 30 s (tanktemp's sweep), but washhouse
 	// can hold it for thermal.stale_after (2 min); this is that plus 30 s.
@@ -76,7 +81,6 @@ const (
 type draw struct {
 	startedAt   time.Time
 	lastLitreAt time.Time
-	seenAt      time.Time // newest washhouse event time naming it as running
 	expiresAt   time.Time // the signal's, while open
 	open        bool      // the signal is held
 	ended       bool      // closed, by draw_ended or by reconciliation
@@ -114,7 +118,7 @@ func (a *Adapter) handleEvent(e wire.Event) {
 	now := a.engine.Now()
 	switch e.Event {
 	case wire.EventDrawStarted, wire.EventDrawUpdated:
-		a.drawActive(*e.ActiveDraw, e.Timestamp.Time, now)
+		a.drawActive(*e.ActiveDraw, now)
 	case wire.EventDrawEnded:
 		a.drawEnded(*e.DrawEnded, now)
 	case wire.EventDrawBalanced:
@@ -180,15 +184,15 @@ func (a *Adapter) applyState(s wire.State, now time.Time) {
 		d := t.draws[ad.DrawID]
 		switch {
 		case d != nil && (d.open || d.byEvent):
-			a.drawActive(*ad, s.Timestamp.Time, now)
+			a.drawActive(*ad, now)
 		case t.status == statusOffline:
 			// A frozen active_draw from a washhouse that is gone.
 			a.closeDraw(ad.DrawID, *ad, closedByOffline, now)
 		case d != nil && d.ended:
 			// Cut, then seen again: drawActive reopens it only on new litres.
-			a.drawActive(*ad, s.Timestamp.Time, now)
+			a.drawActive(*ad, now)
 		case running(s, *ad, now):
-			a.drawActive(*ad, s.Timestamp.Time, now)
+			a.drawActive(*ad, now)
 		default:
 			a.closeDraw(ad.DrawID, *ad, closedStale, now)
 		}
@@ -197,12 +201,13 @@ func (a *Adapter) applyState(s wire.State, now time.Time) {
 		if id == current || !d.open || d.byEvent {
 			continue
 		}
-		// Only a State newer than the draw's last litre, and than the
-		// newest message naming it as running, can say it's over. washhouse
-		// confirms a draw a few seconds after its first litre and dates
-		// draw_started back to it, so a State from in between (active_draw
-		// still null) can be delivered after draw_started.
-		if !s.Timestamp.Before(d.lastLitreAt) && s.Timestamp.After(d.seenAt) {
+		// A State naming another draw ends this one, if no older than its
+		// last litre. A null active_draw ends it only nullEndAfter past the
+		// last litre: washhouse confirms a draw a few seconds after its
+		// first litre and dates draw_started at that litre, so a State from
+		// in between (still null) can be delivered after draw_started.
+		since := s.Timestamp.Sub(d.lastLitreAt)
+		if (current != "" && since >= 0) || since >= nullEndAfter {
 			a.endOpen(id, d, closedByState, now)
 		}
 	}
@@ -219,7 +224,7 @@ func running(s wire.State, ad wire.ActiveDraw, now time.Time) bool {
 // drawActive applies a running draw's figures, from draw_started,
 // draw_updated or State. It opens the signal if needed, but never reopens a
 // draw that draw_ended closed, and reopens a cut one only on new litres.
-func (a *Adapter) drawActive(ad wire.ActiveDraw, seen, now time.Time) {
+func (a *Adapter) drawActive(ad wire.ActiveDraw, now time.Time) {
 	t := &a.tracker
 	d := t.draws[ad.DrawID]
 	if d == nil {
@@ -232,9 +237,6 @@ func (a *Adapter) drawActive(ad wire.ActiveDraw, seen, now time.Time) {
 	newer := ad.LastLitreAt.After(d.lastLitreAt)
 	if d.ended && !newer {
 		return // a replay of a draw already cut
-	}
-	if seen.After(d.seenAt) {
-		d.seenAt = seen
 	}
 	if ad.StartedAt.Before(d.startedAt) {
 		d.startedAt = ad.StartedAt.Time
