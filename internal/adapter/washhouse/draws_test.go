@@ -603,3 +603,24 @@ func TestDrawsConcurrent(t *testing.T) {
 		r.mustClosed(drawID, last)
 	}
 }
+
+// washhouse confirms a draw a few seconds after its first litre and dates
+// draw_started back to it. A State published in between has active_draw
+// null and a timestamp after started_at; delivered after draw_started (no
+// cross-topic order), it must not cut the draw. Only a State newer than the
+// confirmation can say the draw is over (#99).
+func TestStateBeforeConfirmationDoesNotCut(t *testing.T) {
+	r := newRig(t, at(5*time.Second))
+	r.online()
+	ad := active(drawID, t0, t0, 1)
+	r.events(eventMsg(t, wire.Event{Event: wire.EventDrawStarted, Timestamp: wt(at(3 * time.Second)), ActiveDraw: &ad}))
+	r.state(stateMsg(t, at(2*time.Second), nil), false)
+	r.mustOpen(drawID, t0)
+	if n := r.logs.count(msgDrawCut); n != 0 {
+		t.Errorf("cut logged %d times", n)
+	}
+	// A null State after the confirmation does end it, at the last litre.
+	r.f.set(at(70 * time.Second))
+	r.state(stateMsg(t, at(65*time.Second), nil), false)
+	r.mustClosed(drawID, t0)
+}
