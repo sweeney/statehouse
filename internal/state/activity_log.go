@@ -45,6 +45,27 @@ func (l *activityLog) Update(id string, fn func(*model.ActivityRecord)) {
 	}
 }
 
+// Upsert calls fn on the most recent entry with r.ID; if the log has none
+// (never recorded, or since evicted), it appends r as given. An adapter
+// whose record can outlive the log (a fault lasting days) keeps its own
+// copy and passes it here, so an update is never silently lost.
+func (l *activityLog) Upsert(r model.ActivityRecord, fn func(*model.ActivityRecord)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := 0; i < l.count; i++ {
+		idx := (l.head - 1 - i + ActivityLogSize) % ActivityLogSize
+		if l.buf[idx].ID == r.ID {
+			fn(&l.buf[idx])
+			return
+		}
+	}
+	l.buf[l.head] = r
+	l.head = (l.head + 1) % ActivityLogSize
+	if l.count < ActivityLogSize {
+		l.count++
+	}
+}
+
 // Recent returns up to limit entries, newest first.
 func (l *activityLog) Recent(limit int) []model.ActivityRecord {
 	l.mu.Lock()

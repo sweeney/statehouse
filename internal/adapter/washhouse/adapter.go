@@ -59,6 +59,7 @@ type Engine interface {
 	ClearSignal(id string, ts time.Time)
 	RecordActivity(r model.ActivityRecord)
 	UpdateActivity(id string, fn func(*model.ActivityRecord))
+	UpsertActivity(r model.ActivityRecord, fn func(*model.ActivityRecord))
 }
 
 const (

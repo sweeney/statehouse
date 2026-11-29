@@ -1,6 +1,7 @@
 package washhouse
 
 import (
+	"maps"
 	"time"
 
 	wire "github.com/sweeney/common/wire/washhouse"
@@ -27,33 +28,37 @@ func tankLostID(deviceID string, since time.Time) string {
 	return "cylinder_lost:" + deviceID + ":" + since.UTC().Format(wire.TimeLayout)
 }
 
-// extraRecords remembers which extra records exist: an open one until it
-// ends (a cylinder can be lost for days), an ended one for keepEnded after.
+// extraRecords holds the adapter's own copy of each open extra record. The
+// activity log is bounded (state.ActivityLogSize) and a cylinder can be
+// lost for days, so draws in between can evict the record; the copy lets
+// the end re-append it whole (Engine.UpsertActivity) rather than lose it.
+// An entry goes when its record ends, or after openRecordLimit.
 // Guarded by Adapter.drawMu.
-type extraRecords map[string]extraRecord
+type extraRecords map[string]model.ActivityRecord
 
-type extraRecord struct {
-	ended   bool
-	endedAt time.Time // statehouse's clock
-}
+// openRecordLimit bounds an open record that never sees its end (a
+// continuous flow cut by a washhouse restart).
+const openRecordLimit = 14 * 24 * time.Hour
 
-// upsertRecord creates the record id the first time and updates it after.
+// upsertRecord applies update to record id, creating it from rec the first
+// time, and keeps the adapter's copy until ended.
 func (a *Adapter) upsertRecord(id string, rec model.ActivityRecord, ended bool, now time.Time, update func(*model.ActivityRecord)) {
 	ex := a.tracker.extras
-	if _, ok := ex[id]; !ok {
-		rec.ID = id
-		update(&rec)
-		a.engine.RecordActivity(rec)
-	} else {
-		a.engine.UpdateActivity(id, update)
+	cp, ok := ex[id]
+	if !ok {
+		cp = rec
+		cp.ID = id
 	}
+	update(&cp)
+	cp.Meta = maps.Clone(cp.Meta) // the log's record must not share our map
+	a.engine.UpsertActivity(cp, update)
 	if ended {
-		ex[id] = extraRecord{ended: true, endedAt: now}
-	} else if _, ok := ex[id]; !ok {
-		ex[id] = extraRecord{}
+		delete(ex, id)
+	} else {
+		ex[id] = cp
 	}
-	for k, x := range ex {
-		if x.ended && now.Sub(x.endedAt) > keepEnded {
+	for k, r := range ex {
+		if now.Sub(r.StartedAt) > openRecordLimit {
 			delete(ex, k)
 		}
 	}
