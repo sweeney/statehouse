@@ -164,6 +164,7 @@ func (a *Adapter) handleStatus(st wire.Status) {
 	switch {
 	case st.Event == wire.StatusLWT || !st.Online:
 		a.closeAll(closedByOffline, now)
+		a.closeContinuousFlows(closedByOffline, now)
 		t.status = statusOffline
 	case st.Event == wire.StatusStartup:
 		// A new washhouse process: the old one's open draws were cut. A
@@ -171,6 +172,7 @@ func (a *Adapter) handleStatus(st wire.Status) {
 		// STARTUP; the next State's active_draw (null, or a new draw) ends
 		// the cut draw instead (applyState).
 		a.closeAll(closedByRestart, now)
+		a.closeContinuousFlows(closedByRestart, now)
 		t.status = statusOf(st)
 	default:
 		t.status = statusOf(st)

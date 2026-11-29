@@ -138,3 +138,24 @@ func TestOrphanedLostSpellClosed(t *testing.T) {
 		})
 	}
 }
+
+// A continuous flow cut by washhouse stopping or restarting gets no
+// continuous_flow_ended: SHUTDOWN, LWT or STARTUP ends it at its last
+// litre, so it isn't left open (#102).
+func TestContinuousFlowCutByStatus(t *testing.T) {
+	last := time.Date(2001, 1, 1, 0, 14, 11, 903e6, time.UTC)
+	for name, msg := range map[string]func(*testing.T) []byte{
+		"lwt":     func(*testing.T) []byte { return wire.LWT() },
+		"startup": func(t *testing.T) []byte { return statusMsg(t, wire.StatusStartup, true, true, at(time.Hour)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, at(time.Hour))
+			r.events(golden(t, "event-continuous-flow-started.golden"))
+			r.status(msg(t), false)
+			rec := r.f.record(t, continuousFlowID(time.Date(2001, 1, 1, 0, 1, 5, 217e6, time.UTC)))
+			if rec.EndedAt == nil || !rec.EndedAt.Equal(last) || rec.Meta["closed_by"] == nil {
+				t.Errorf("cut continuous flow = %+v", rec)
+			}
+		})
+	}
+}

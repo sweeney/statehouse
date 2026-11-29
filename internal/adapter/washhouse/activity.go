@@ -145,3 +145,23 @@ func (a *Adapter) closeOrphan(deviceID string, since *time.Time, clearedAt, now 
 	})
 	delete(a.tracker.lostOpen, deviceID)
 }
+
+// closeContinuousFlows ends every open continuous flow at its last litre:
+// washhouse stopped or restarted (SHUTDOWN, LWT or STARTUP), so no
+// continuous_flow_ended will come for it.
+func (a *Adapter) closeContinuousFlows(by string, now time.Time) {
+	for id, r := range a.tracker.extras {
+		if r.Type != typeContinuousFlow {
+			continue
+		}
+		last, _ := r.Meta["last"].(time.Time)
+		if last.IsZero() {
+			last = r.StartedAt
+		}
+		end := clamp(last, now)
+		a.upsertRecord(id, r, true, now, func(rec *model.ActivityRecord) {
+			rec.EndedAt = &end
+			mergeMeta(rec, map[string]any{"closed_by": by})
+		})
+	}
+}
