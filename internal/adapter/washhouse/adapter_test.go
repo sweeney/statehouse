@@ -157,8 +157,10 @@ func TestForeignTopicsIgnored(t *testing.T) {
 	logs := &captureHandler{}
 	a := New(nil, base, slog.New(logs))
 	for _, topic := range []string{
-		base + "/tanktemp/hot-water-cylinder-left/state",
+		base + "/tanktemp/hot_water_cylinder_left/state",
 		base + "/tanktemp/status",
+		// The tanktemp topic washhouse itself reads.
+		base + "/tanktemp/meter",
 		base + "/tank/a/b",
 		base + "/tank/",
 		base + "/statex",
@@ -272,4 +274,71 @@ func (h *captureHandler) atLeast(l slog.Level) []record {
 		}
 	}
 	return out
+}
+
+// A refused retained message comes back at every republish (about every
+// 30 s). It warns once per topic per error, then debugs until the topic
+// decodes again, which is logged at info; a later refusal warns again.
+func TestRefusalWarnsOncePerTopic(t *testing.T) {
+	logs := &captureHandler{}
+	a := New(nil, base, slog.New(logs))
+	bad := []byte(`{"schema":"net.swee.washhouse.state.v1"}`)
+	state := base + "/state"
+
+	a.HandleMessage(state, bad, true)
+	a.HandleMessage(state, bad, true)
+	a.HandleMessage(state, bad, true)
+	if n := len(logs.atLeast(slog.LevelWarn)); n != 1 {
+		t.Fatalf("warnings = %d after three identical refusals, want 1: %v", n, logs.all())
+	}
+	if logs.count(msgRefused) != 3 {
+		t.Errorf("refusals logged = %d, want 3 (the repeats at debug)", logs.count(msgRefused))
+	}
+
+	// Another topic's refusal is its own.
+	a.HandleMessage(base+"/status", []byte("{"), true)
+	if n := len(logs.atLeast(slog.LevelWarn)); n != 2 {
+		t.Errorf("warnings = %d, want 2 once status is refused too", n)
+	}
+
+	// A different error on the same topic warns.
+	a.HandleMessage(state, []byte("{"), true)
+	if n := len(logs.atLeast(slog.LevelWarn)); n != 3 {
+		t.Errorf("warnings = %d, want 3 after a new error on state", n)
+	}
+
+	// Recovery is logged at info, once.
+	good := golden(t, "state-draw.golden")
+	a.HandleMessage(state, good, true)
+	a.HandleMessage(state, good, true)
+	if logs.count(msgRecovered) != 1 || logs.level(msgRecovered) != slog.LevelInfo {
+		t.Errorf("recoveries = %d, want one info %q", logs.count(msgRecovered), msgRecovered)
+	}
+	if got := logs.attr(msgRecovered, "topic"); got != state {
+		t.Errorf("recovered topic = %q", got)
+	}
+
+	// A refusal after recovery warns again.
+	a.HandleMessage(state, bad, true)
+	if n := len(logs.atLeast(slog.LevelWarn)); n != 4 {
+		t.Errorf("warnings = %d, want 4 after refusing again", n)
+	}
+}
+
+// Refusals arrive from paho's goroutines concurrently.
+func TestRefusalConcurrent(t *testing.T) {
+	logs := &captureHandler{}
+	a := New(nil, base, slog.New(logs))
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.HandleMessage(base+"/state", []byte("{"), true)
+		}()
+	}
+	wg.Wait()
+	if n := len(logs.atLeast(slog.LevelWarn)); n != 1 {
+		t.Errorf("warnings = %d, want 1", n)
+	}
 }

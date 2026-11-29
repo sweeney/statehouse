@@ -18,15 +18,18 @@
 // to tanktemp and the tanktemp adapter.
 //
 // Phase 0 of #97: this adapter decodes and logs only. A message the strict
-// decoders refuse is logged at warn and dropped; an event type it doesn't
+// decoders refuse is dropped and logged at warn, once per topic per error
+// (a retained one comes back at every republish); an event type it doesn't
 // know (ErrUnknownEvent, additive in v1) at debug. Draws, devices and
 // availability come in later phases.
 package washhouse
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 
 	wire "github.com/sweeney/common/wire/washhouse"
 
@@ -44,6 +47,7 @@ const (
 	msgReceived     = "washhouse message decoded"
 	msgRefused      = "washhouse message refused"
 	msgUnknownEvent = "washhouse event not known; ignored"
+	msgRecovered    = "washhouse topic decoding again"
 )
 
 // Adapter implements adapter.Adapter for washhouse.
@@ -51,6 +55,11 @@ type Adapter struct {
 	engine *state.Engine
 	base   string
 	logger *slog.Logger
+
+	mu sync.Mutex
+	// refused is each topic's last refusal, so a retained message that
+	// keeps being republished warns once, not every 30 s.
+	refused map[string]string
 }
 
 // New returns an adapter for washhouse under base ("" means DefaultBase).
@@ -62,7 +71,7 @@ func New(engine *state.Engine, base string, logger *slog.Logger) *Adapter {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Adapter{engine: engine, base: base, logger: logger}
+	return &Adapter{engine: engine, base: base, logger: logger, refused: map[string]string{}}
 }
 
 // Name implements adapter.Adapter.
@@ -125,10 +134,36 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 		}
 	}
 	if err != nil {
-		a.logger.Warn(msgRefused, "topic", topic, "error", err)
+		a.noteRefused(topic, err)
 		return
 	}
+	a.noteDecoded(topic)
 	a.logger.Debug(msgReceived, attrs...)
+}
+
+// noteRefused warns the first time a topic is refused with an error, and
+// logs the same refusal again only at debug.
+func (a *Adapter) noteRefused(topic string, err error) {
+	a.mu.Lock()
+	repeat := a.refused[topic] == err.Error()
+	a.refused[topic] = err.Error()
+	a.mu.Unlock()
+	level := slog.LevelWarn
+	if repeat {
+		level = slog.LevelDebug
+	}
+	a.logger.Log(context.Background(), level, msgRefused, "topic", topic, "error", err)
+}
+
+// noteDecoded logs at info when a refused topic decodes again.
+func (a *Adapter) noteDecoded(topic string) {
+	a.mu.Lock()
+	last, was := a.refused[topic]
+	delete(a.refused, topic)
+	a.mu.Unlock()
+	if was {
+		a.logger.Info(msgRecovered, "topic", topic, "last_error", last)
+	}
 }
 
 // route says which of the four topics this is, and for a tank topic its

@@ -84,7 +84,7 @@ func overlayBehaviour(base Config, doc []byte) (Config, error) {
 			a.fillDefaults()
 			adapters = a
 			return nil
-		}, nil},
+		}, func() error { return adapters.validate() }},
 	}
 	for _, s := range sections {
 		if isPresent(s.raw) {

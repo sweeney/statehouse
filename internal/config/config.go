@@ -330,9 +330,11 @@ func (t TanktempConfig) IsEnabled() bool {
 // WashhouseConfig configures the sweeney/washhouse adapter for hot water
 // draws and the cylinders' estimates. It subscribes to {base}/state,
 // {base}/tank/+, {base}/events and {base}/status, never {base}/#, since
-// {base}/tanktemp/ is tanktemp's. BaseTopic defaults to "water/hot". Off by
-// default: switch it on only once the devices namespace has the system
-// device and the cylinders as washhouse devices.
+// {base}/tanktemp/ is tanktemp's. BaseTopic defaults to "water/hot", and
+// must not overlap tanktemp's (AdaptersConfig.validate). Off by default.
+// Safe to switch on while it only decodes and logs (#97 phase 0); from
+// phase 2 the devices namespace needs the system device and the cylinders
+// as washhouse devices first.
 type WashhouseConfig struct {
 	Enabled   *bool  `yaml:"enabled"    json:"enabled,omitempty"`
 	BaseTopic string `yaml:"base_topic" json:"base_topic,omitempty"`
@@ -509,6 +511,30 @@ func (a *AdaptersConfig) fillDefaults() {
 			*f.topic = f.def
 		}
 	}
+}
+
+// validate refuses adapter settings that would make one adapter read
+// another's topics.
+//
+// tanktemp and washhouse share a prefix and set their base_topics
+// independently. tanktemp's filters are {T}/+/state and {T}/status;
+// washhouse's are {W}/state, {W}/tank/+, {W}/events and {W}/status. They
+// cross when T is W (both read {base}/status, so washhouse's SHUTDOWN or LWT
+// would mark every tanktemp probe offline), when T is W/tank (W/tank/+
+// matches tanktemp's status and meter), or when T is above W ({T}/+/state
+// matches washhouse's state). The live pair, water/hot/tanktemp under
+// water/hot, is none of those.
+func (a AdaptersConfig) validate() error {
+	if !a.Tanktemp.IsEnabled() || !a.Washhouse.IsEnabled() {
+		return nil
+	}
+	t := strings.TrimSuffix(a.Tanktemp.BaseTopic, "/")
+	w := strings.TrimSuffix(a.Washhouse.BaseTopic, "/")
+	if t == w || t == w+"/tank" || strings.HasPrefix(w, t+"/") {
+		return fmt.Errorf("tanktemp.base_topic %q and washhouse.base_topic %q overlap: "+
+			"tanktemp's must not be washhouse's, its /tank, or above it", a.Tanktemp.BaseTopic, a.Washhouse.BaseTopic)
+	}
+	return nil
 }
 
 // Load reads the local YAML file from path on top of the defaults. It reads
