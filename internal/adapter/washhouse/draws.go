@@ -102,10 +102,12 @@ type drawTracker struct {
 	status      washhouseStatus
 	pending     *wire.State // a State held until status is known
 	lastStateAt time.Time   // newest State timestamp applied
+	extras      extraRecords
+	lostOpen    map[string]time.Time // an open lost spell's since, by cylinder
 }
 
 func newDrawTracker() drawTracker {
-	return drawTracker{draws: map[string]*draw{}}
+	return drawTracker{draws: map[string]*draw{}, extras: extraRecords{}, lostOpen: map[string]time.Time{}}
 }
 
 // clamp keeps a washhouse time sane and never ahead of statehouse's now:
@@ -129,6 +131,12 @@ func (a *Adapter) handleEvent(e wire.Event) {
 		a.drawEnded(*e.DrawEnded, now)
 	case wire.EventDrawBalanced:
 		a.drawBalanced(*e.DrawBalanced)
+	case wire.EventContinuousFlowStarted, wire.EventContinuousFlowEnded:
+		a.continuousFlow(*e.ContinuousFlow, e.Event == wire.EventContinuousFlowEnded, now)
+	case wire.EventTankLost:
+		a.tankLost(*e.TankLost, now)
+	case wire.EventTankRestored:
+		a.tankRestored(*e.TankRestored, now)
 	}
 	a.pruneDraws(now)
 }
@@ -156,6 +164,7 @@ func (a *Adapter) handleStatus(st wire.Status) {
 	switch {
 	case st.Event == wire.StatusLWT || !st.Online:
 		a.closeAll(closedByOffline, now)
+		a.closeContinuousFlows(closedByOffline, now)
 		t.status = statusOffline
 	case st.Event == wire.StatusStartup:
 		// A new washhouse process: the old one's open draws were cut. A
@@ -163,6 +172,7 @@ func (a *Adapter) handleStatus(st wire.Status) {
 		// STARTUP; the next State's active_draw (null, or a new draw) ends
 		// the cut draw instead (applyState).
 		a.closeAll(closedByRestart, now)
+		a.closeContinuousFlows(closedByRestart, now)
 		t.status = statusOf(st)
 	default:
 		t.status = statusOf(st)

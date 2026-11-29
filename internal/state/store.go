@@ -268,6 +268,12 @@ func (s *Store) UpdateActivity(id string, fn func(*model.ActivityRecord)) {
 	s.actLog.Update(id, fn)
 }
 
+// UpsertActivity updates the most recent record with r.ID by fn, or appends
+// r if the log no longer has one. See activityLog.Upsert.
+func (s *Store) UpsertActivity(r model.ActivityRecord, fn func(*model.ActivityRecord)) {
+	s.actLog.Upsert(r, fn)
+}
+
 // RecentActivity returns up to limit recent activity records, newest first.
 func (s *Store) RecentActivity(limit int) []model.ActivityRecord {
 	return s.actLog.Recent(limit)

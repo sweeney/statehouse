@@ -734,6 +734,12 @@ func (e *Engine) UpdateActivity(id string, fn func(*model.ActivityRecord)) {
 	e.store.UpdateActivity(id, fn)
 }
 
+// UpsertActivity updates the most recent ActivityRecord with r.ID by fn,
+// or appends r (already up to date) if the bounded log has evicted it.
+func (e *Engine) UpsertActivity(r model.ActivityRecord, fn func(*model.ActivityRecord)) {
+	e.store.UpsertActivity(r, fn)
+}
+
 // Tick is meant to be called by a periodic ticker. It applies any
 // time-driven transitions (e.g. offline debounce maturing,
 // finished_recently TTL decay) and re-derives whole-house state.

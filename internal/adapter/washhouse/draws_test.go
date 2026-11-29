@@ -106,6 +106,18 @@ func (f *fakeEngine) UpdateActivity(id string, fn func(*model.ActivityRecord)) {
 	}
 }
 
+func (f *fakeEngine) UpsertActivity(r model.ActivityRecord, fn func(*model.ActivityRecord)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.records) - 1; i >= 0; i-- {
+		if f.records[i].ID == r.ID {
+			fn(&f.records[i])
+			return
+		}
+	}
+	f.records = append(f.records, r)
+}
+
 func (f *fakeEngine) signal(id string) (model.ActivitySignal, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

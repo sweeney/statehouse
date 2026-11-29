@@ -59,6 +59,7 @@ type Engine interface {
 	ClearSignal(id string, ts time.Time)
 	RecordActivity(r model.ActivityRecord)
 	UpdateActivity(id string, fn func(*model.ActivityRecord))
+	UpsertActivity(r model.ActivityRecord, fn func(*model.ActivityRecord))
 }
 
 const (
@@ -172,7 +173,7 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 			if t.DeviceID != deviceID {
 				err = fmt.Errorf("device_id %q isn't the topic's %q", t.DeviceID, deviceID)
 			} else {
-				apply = func() { a.deviceTank(t, topic) }
+				apply = func() { a.deviceTank(t, topic); a.tankActivity(t) }
 				attrs = append(attrs, "device_id", t.DeviceID, "state", t.State)
 			}
 		}
