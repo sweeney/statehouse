@@ -3,13 +3,16 @@
 // tanktemp's docs/WIRE.md (normative); docs/STATEHOUSE.md says what this
 // adapter does with it.
 //
-// tanktemp publishes two retained topics:
+// tanktemp publishes three retained topics, of which this adapter reads two:
 //
-//	{base}/{device_id}/state — every 30 s, one message per cylinder, listing
-//	                           every configured probe bottom first, each with
-//	                           a calibrated temp_c or null and an error code
+//	{base}/{device_id}/state — at least every 30 s, one message per cylinder,
+//	                           listing every configured probe bottom first,
+//	                           each with a calibrated temp_c or null and an
+//	                           error code
 //	{base}/status            — STARTUP, HEARTBEAT, SHUTDOWN, and the LWT
 //	                           {"online":false,"event":"LWT"}
+//	{base}/meter             — the hot water meter's pulse count. Not read:
+//	                           washhouse owns litres and draws.
 //
 // A probe, not the cylinder, is the engine device: scheme "tanktemp",
 // primary "<device_id>.<position>". The identity is the position, not the
@@ -25,8 +28,11 @@
 //     written sweep is a replay. An older timestamp is still a new sweep,
 //     because the publisher's clock may have been corrected;
 //   - trust a synced timestamp more than staleAfter in the future;
-//   - create devices from the status topic's publisher health (sensors_ok,
-//     unexpected, startup_problems);
+//   - create devices from tanktemp's own health (sweep_ms, the probes in
+//     error, sensors_failed, unexpected, startup_problems). Those are logged
+//     when they change (noteSweep, noteStatusHealth), so they show in
+//     statehouse's journal. A whole cylinder going blind is washhouse's to
+//     report (its tank fault and tank_lost); these lines are probe-level;
 //   - mark probes online from a HEARTBEAT. Probes come back online only
 //     when a reading is written.
 //
@@ -39,6 +45,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +68,13 @@ const DefaultBase = "water/hot/tanktemp"
 // of statehouse's clock a synced timestamp may be before it is distrusted.
 const staleAfter = 90 * time.Second
 
+// slowSweep is a sweep_ms worth logging. A healthy sweep of both cylinders
+// takes about 4.4 s. A sweep with a bus held low took 13.3–13.7 s, while its
+// probes read bus_low; once they read not_present the sweep is normal length
+// again. So a slow sweep flags the start of a fault, not its whole span: the
+// probes-in-error line and sensors_failed cover that.
+const slowSweep = 10 * time.Second
+
 // The DS18B20's rated range. A value outside it is not a reading.
 const (
 	minTempC = -55.0
@@ -72,7 +86,7 @@ var (
 	rePosition = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 )
 
-// Adapter implements adapter.Adapter for tanktemp's two topics.
+// Adapter implements adapter.Adapter for the two tanktemp topics it reads.
 type Adapter struct {
 	engine *state.Engine
 	base   string
@@ -96,6 +110,23 @@ type Adapter struct {
 	// delivered on a statehouse restart, register its probes as offline
 	// rather than unknown.
 	publisherOffline bool
+	// sweepSlow is whether the newest written sweep's sweep_ms was over
+	// slowSweep, and sweepAt that sweep's time. sweep_ms covers the whole
+	// sweep, all cylinders, so it is one flag for the publisher, not one per
+	// cylinder.
+	sweepSlow bool
+	sweepAt   time.Time
+	// probeErrors is, per cylinder, the newest written sweep's probes in
+	// error as a comparable key ("" when none), and probeErrorsAt its time.
+	probeErrors   map[string]string
+	probeErrorsAt map[string]time.Time
+	// sensorsFailed is the last non-null sensors_failed, -1 before one.
+	sensorsFailed int
+	// unexpected and startupProblems are the last non-null values of those
+	// status fields, as comparable keys ("" when empty), so each is logged
+	// only when it changes.
+	unexpected      string
+	startupProblems string
 }
 
 // New returns an Adapter for the given base topic (typically
@@ -111,6 +142,10 @@ func New(engine *state.Engine, base string, logger *slog.Logger) *Adapter {
 		lastSweep: make(map[string]time.Time),
 		probes:    make(map[string]model.DeviceIdentity),
 		roms:      make(map[string]string),
+
+		probeErrors:   make(map[string]string),
+		probeErrorsAt: make(map[string]time.Time),
+		sensorsFailed: -1,
 	}
 }
 
@@ -154,6 +189,7 @@ type statePayload struct {
 	DeviceID    string   `json:"device_id"`
 	Timestamp   string   `json:"timestamp"`
 	ClockSynced *bool    `json:"clock_synced"`
+	SweepMs     *int64   `json:"sweep_ms"`
 	Sensors     []sensor `json:"sensors"`
 }
 
@@ -219,6 +255,8 @@ func (a *Adapter) handleState(deviceID, topic string, payload []byte, retained b
 	if !write {
 		return
 	}
+	a.noteSweep(p.SweepMs, ts)
+	a.noteProbeErrors(deviceID, probes, ts)
 
 	for _, pr := range probes {
 		s := pr.s
@@ -321,8 +359,17 @@ func (a *Adapter) remember(deviceID string, s sensor) model.DeviceIdentity {
 // a second would need its own prefix), so every probe this adapter has seen
 // belongs to the publisher whose status this is.
 type statusPayload struct {
-	Online *bool  `json:"online"`
-	Event  string `json:"event"`
+	Online          *bool             `json:"online"`
+	Event           string            `json:"event"`
+	SensorsFailed   *int              `json:"sensors_failed"`
+	Unexpected      *[]string         `json:"unexpected"`
+	StartupProblems *[]startupProblem `json:"startup_problems"`
+}
+
+type startupProblem struct {
+	ROM     *string `json:"rom"`
+	Code    string  `json:"code"`
+	Message string  `json:"message"`
 }
 
 // handleStatus follows the publisher's lifecycle. Only going offline
@@ -336,6 +383,7 @@ func (a *Adapter) handleStatus(topic string, payload []byte) {
 		a.debug("tanktemp status parse failed", "topic", topic, "error", err)
 		return
 	}
+	a.noteStatusHealth(s)
 	if s.Online == nil {
 		return
 	}
@@ -353,6 +401,136 @@ func (a *Adapter) handleStatus(topic string, payload []byte) {
 	a.info("tanktemp offline; marking its probes offline", "event", s.Event, "probes", len(ids))
 	for _, id := range ids {
 		a.engine.SetAvailability(id, topic, model.AvailabilityOffline)
+	}
+}
+
+// current reports whether a sweep at ts is at least as new as the one at
+// last, which then gives way to it. paho handles messages concurrently and
+// out of order, so an older sweep can arrive after a newer one; it is
+// ignored rather than flipping a flag back. A sweep more than staleAfter
+// older is a clock stepped back, not a late message, and counts.
+func current(last, ts time.Time) bool {
+	return last.IsZero() || !ts.Before(last) || last.Sub(ts) > staleAfter
+}
+
+// noteSweep logs a sweep going over slowSweep, and coming back under, once
+// each. Neither line names a cylinder: sweep_ms is the whole sweep.
+func (a *Adapter) noteSweep(sweepMs *int64, ts time.Time) {
+	if sweepMs == nil {
+		return
+	}
+	slow := time.Duration(*sweepMs)*time.Millisecond > slowSweep
+	a.mu.Lock()
+	if !current(a.sweepAt, ts) {
+		a.mu.Unlock()
+		return
+	}
+	a.sweepAt = ts
+	changed := slow != a.sweepSlow
+	a.sweepSlow = slow
+	a.mu.Unlock()
+	switch {
+	case changed && slow:
+		a.warn(msgSweepSlow, "sweep_ms", *sweepMs, "threshold_ms", slowSweep.Milliseconds())
+	case changed:
+		a.info(msgSweepNormal, "sweep_ms", *sweepMs)
+	}
+}
+
+// noteProbeErrors logs, per cylinder, a change in which probes are in error
+// and why. This is the line that spans a fault: a bus held low shows as
+// every probe bus_low, then every probe not_present, then cleared when
+// fixed.
+func (a *Adapter) noteProbeErrors(deviceID string, probes []probe, ts time.Time) {
+	var errs []string
+	for _, pr := range probes {
+		if pr.s.Error != nil {
+			errs = append(errs, pr.s.Position+":"+*pr.s.Error)
+		}
+	}
+	sort.Strings(errs)
+	key := strings.Join(errs, ",")
+	a.mu.Lock()
+	if !current(a.probeErrorsAt[deviceID], ts) {
+		a.mu.Unlock()
+		return
+	}
+	a.probeErrorsAt[deviceID] = ts
+	prev := a.probeErrors[deviceID]
+	a.probeErrors[deviceID] = key
+	a.mu.Unlock()
+	switch {
+	case key == prev:
+	case key != "":
+		a.warn(msgProbeErrors, "cylinder", deviceID, "failing", len(errs), "probes", len(probes), "errors", errs)
+	default:
+		a.info(msgProbeErrorsCleared, "cylinder", deviceID)
+	}
+}
+
+// noteStatusHealth logs a change in sensors_failed, unexpected or
+// startup_problems. A null or absent field (sensors_failed and unexpected
+// before the first sweep; all three in the LWT) is unknown and changes
+// nothing.
+func (a *Adapter) noteStatusHealth(s statusPayload) {
+	if s.SensorsFailed != nil {
+		n := *s.SensorsFailed
+		a.mu.Lock()
+		prev := a.sensorsFailed
+		a.sensorsFailed = n
+		a.mu.Unlock()
+		switch {
+		case n == prev:
+		case n > 0:
+			// Only on STARTUP and HEARTBEAT, so up to 15 min behind the
+			// sweeps, but it holds for the whole of a fault.
+			a.warn(msgSensorsFailed, "event", s.Event, "sensors_failed", n)
+		case prev > 0:
+			a.info(msgSensorsFailedCleared, "event", s.Event)
+		}
+	}
+	if s.Unexpected != nil {
+		roms := append([]string(nil), *s.Unexpected...)
+		sort.Strings(roms)
+		key := strings.Join(roms, ",")
+		a.mu.Lock()
+		prev := a.unexpected
+		a.unexpected = key
+		a.mu.Unlock()
+		switch {
+		case key == prev:
+		case key != "":
+			// A probe swapped or added: its ROM is on a bus but not in
+			// tanktemp's config, so its readings are not published.
+			a.warn(msgUnexpected, "event", s.Event, "roms", roms)
+		default:
+			a.info(msgUnexpectedCleared, "event", s.Event)
+		}
+	}
+	if s.StartupProblems != nil {
+		// Keyed on code and rom; the message is logged but not compared.
+		keys := make([]string, 0, len(*s.StartupProblems))
+		msgs := make([]string, 0, len(*s.StartupProblems))
+		for _, p := range *s.StartupProblems {
+			keys = append(keys, p.Code+"@"+deref(p.ROM))
+			msgs = append(msgs, p.Code+": "+p.Message)
+		}
+		sort.Strings(keys)
+		sort.Strings(msgs)
+		key := strings.Join(keys, ",")
+		a.mu.Lock()
+		prev := a.startupProblems
+		a.startupProblems = key
+		a.mu.Unlock()
+		switch {
+		case key != "" && (key != prev || s.Event == "STARTUP"):
+			// Again on every STARTUP: a restart that hits the same problem
+			// is worth a line of its own.
+			a.warn(msgStartupProblems, "event", s.Event, "problems", msgs)
+		case key == prev:
+		default:
+			a.info(msgStartupCleared, "event", s.Event)
+		}
 	}
 }
 
@@ -380,3 +558,17 @@ func (a *Adapter) warn(msg string, args ...any) {
 		a.logger.Warn(msg, args...)
 	}
 }
+
+// Log messages for tanktemp's own health, each logged on a change only.
+const (
+	msgSweepSlow            = "tanktemp sweep slow; a bus may be held low"
+	msgSweepNormal          = "tanktemp sweep time under threshold; probes may still be failing"
+	msgProbeErrors          = "tanktemp probes failing"
+	msgProbeErrorsCleared   = "tanktemp probes failing cleared"
+	msgSensorsFailed        = "tanktemp reports sensors failed"
+	msgSensorsFailedCleared = "tanktemp sensors failed back to 0"
+	msgUnexpected           = "tanktemp sees probes it was not configured with"
+	msgUnexpectedCleared    = "tanktemp unexpected probes cleared"
+	msgStartupProblems      = "tanktemp reported startup problems"
+	msgStartupCleared       = "tanktemp startup problems cleared"
+)
