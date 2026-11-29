@@ -27,6 +27,10 @@
     "tanktemp": {
       "base_topic": "water/hot/tanktemp",
       "enabled": false
+    },
+    "washhouse": {
+      "base_topic": "water/hot",
+      "enabled": false
     }
   },
   "energy": {

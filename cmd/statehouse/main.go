@@ -18,6 +18,7 @@ import (
 	"github.com/sweeney/statehouse/internal/adapter/meter"
 	"github.com/sweeney/statehouse/internal/adapter/tanktemp"
 	"github.com/sweeney/statehouse/internal/adapter/ups"
+	"github.com/sweeney/statehouse/internal/adapter/washhouse"
 	"github.com/sweeney/statehouse/internal/adapter/zigbee2mqtt"
 	"github.com/sweeney/statehouse/internal/config"
 	"github.com/sweeney/statehouse/internal/history"
@@ -131,6 +132,9 @@ func main() {
 	}
 	if cfg.Adapters.Tanktemp.IsEnabled() {
 		adapters = append(adapters, tanktemp.New(engine, cfg.Adapters.Tanktemp.BaseTopic, logger))
+	}
+	if cfg.Adapters.Washhouse.IsEnabled() {
+		adapters = append(adapters, washhouse.New(engine, cfg.Adapters.Washhouse.BaseTopic, logger))
 	}
 	for _, a := range adapters {
 		for _, filter := range a.Subscriptions() {

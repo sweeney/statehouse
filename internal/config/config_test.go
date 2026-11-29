@@ -143,6 +143,9 @@ func TestAdapterIsEnabled_DefaultMatrix(t *testing.T) {
 	if adapters.Tanktemp.IsEnabled() {
 		t.Error("Tanktemp.IsEnabled() should default to false")
 	}
+	if adapters.Washhouse.IsEnabled() {
+		t.Error("Washhouse.IsEnabled() should default to false")
+	}
 }
 
 // TestLoadFillsAdapterBaseTopicDefaults verifies that a loaded config gives
@@ -173,6 +176,7 @@ mqtt:
 		{"Meter", cfg.Adapters.Meter.BaseTopic, "energy"},
 		{"Intercom", cfg.Adapters.Intercom.BaseTopic, "asterisk"},
 		{"Tanktemp", cfg.Adapters.Tanktemp.BaseTopic, "water/hot/tanktemp"},
+		{"Washhouse", cfg.Adapters.Washhouse.BaseTopic, "water/hot"},
 	}
 	for _, c := range checks {
 		if c.got != c.exp {
