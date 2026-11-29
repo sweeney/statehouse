@@ -1,0 +1,13 @@
+{"ts":"2026-05-14T10:14:13.951667Z","topic":"zigbee2mqtt/bridge/devices","payload":[{"ieee_address":"0x00158d0000aabbcc","friendly_name":"kitchen_dishwasher","type":"EndDevice"}]}
+{"ts":"2026-05-14T10:14:14.153942Z","topic":"zigbee2mqtt/kitchen_dishwasher","payload":{"power":0.5,"energy":100.000,"linkquality":90}}
+{"ts":"2026-05-14T10:14:14.754503Z","topic":"zigbee2mqtt/kitchen_dishwasher","payload":{"power":1850,"energy":100.000,"linkquality":90}}
+{"ts":"2026-05-14T10:14:15.356004Z","topic":"zigbee2mqtt/kitchen_dishwasher","payload":{"power":1820,"energy":100.000,"linkquality":89}}
+{"ts":"2026-05-14T10:14:19.358194Z","topic":"zigbee2mqtt/kitchen_dishwasher","payload":{"power":1500,"energy":100.000,"linkquality":89}}
+{"ts":"2026-05-14T10:14:21.970820Z","topic":"_capture/connection_lost","payload":{"error":"EOF"}}
+{"ts":"2026-05-14T10:14:24.976491Z","topic":"_capture/reconnected","payload":{}}
+{"ts":"2026-05-14T10:14:25.479966Z","topic":"zigbee2mqtt/bridge/devices","payload":[{"ieee_address":"0x00158d0000aabbcc","friendly_name":"kitchen_dishwasher","type":"EndDevice"}]}
+{"ts":"2026-05-14T10:14:25.782192Z","topic":"zigbee2mqtt/kitchen_dishwasher/availability","payload":"online"}
+{"ts":"2026-05-14T10:14:26.084316Z","topic":"zigbee2mqtt/kitchen_dishwasher","payload":{"power":1500,"energy":100.000,"linkquality":89}}
+{"ts":"2026-05-14T10:14:27.086465Z","topic":"zigbee2mqtt/kitchen_dishwasher","payload":{"power":1400,"energy":100.0036,"linkquality":88}}
+{"ts":"2026-05-14T10:14:28.088717Z","topic":"zigbee2mqtt/kitchen_dishwasher","payload":{"power":0.4,"energy":100.0036,"linkquality":87}}
+{"ts":"2026-05-14T10:14:40.090891Z","topic":"zigbee2mqtt/kitchen_dishwasher","payload":{"power":0.3,"energy":100.0036,"linkquality":87}}

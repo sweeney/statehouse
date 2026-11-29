@@ -50,8 +50,8 @@ type ContinuousFlow struct {
 // These are washhouse's estimates, not probe readings; tanktemp's probes
 // are their own devices. UsableL40 is an upper bound: plan on UsableL40Low.
 type HotWaterCylinder struct {
-	// State is washhouse's tank state: "idle", "heating", "drawing",
-	// "cooling" or "unknown".
+	// State is washhouse's tank state, a closed vocabulary: "heating",
+	// "drawing", "cooling" or "unknown".
 	State string `json:"state"`
 	// HeatSource is "hw" or "ch" while heating, null otherwise.
 	HeatSource *string `json:"heat_source"`

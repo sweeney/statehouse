@@ -52,7 +52,7 @@ type deviceTracker struct {
 	known       map[string]model.DeviceIdentity // reported, by primary
 	unconfigOK  map[string]bool                 // "not configured" logged
 	cylinderKey map[string]string               // last written, by device_id
-	lost        map[string]bool                 // cylinder's fault has lost_at
+	lostSince   map[string]time.Time            // a lost cylinder's fault.since
 	systemLast  string                          // last written snapshot
 	systemAt    time.Time                       // when it was written
 }
@@ -60,7 +60,7 @@ type deviceTracker struct {
 func newDeviceTracker() deviceTracker {
 	return deviceTracker{
 		known: map[string]model.DeviceIdentity{}, unconfigOK: map[string]bool{},
-		cylinderKey: map[string]string{}, lost: map[string]bool{},
+		cylinderKey: map[string]string{}, lostSince: map[string]time.Time{},
 	}
 }
 
@@ -150,24 +150,24 @@ func (a *Adapter) deviceStatus(st wire.Status, topic string) {
 }
 
 // noteFault logs a cylinder declared lost (its retained fault's lost_at)
-// and its restoration, naming tanktemp's error codes.
+// and its restoration, naming tanktemp's error codes. Each blind spell is
+// keyed on fault.since, which washhouse holds per spell until the cylinder
+// is restored: retained tank messages are QoS 0 and a reconnect delivers
+// only the latest, so a restore can be missed, and a fault with another
+// since is a new spell. A statehouse restart while a cylinder is lost logs
+// "lost" again from the retained message: the same spell, not a new loss.
 func (a *Adapter) noteFault(t wire.Tank) {
 	dt := &a.devices
-	lost := t.Fault != nil && t.Fault.LostAt != nil
-	was := dt.lost[t.DeviceID]
-	switch {
-	case lost && !was:
-		a.logger.Warn(msgCylinderLost, "device_id", t.DeviceID, "reason", string(t.Fault.Reason),
-			"since", t.Fault.Since.Time, "lost_at", t.Fault.LostAt.Time, "errors", errorCodes(t.Fault.Errors))
-	case !lost && was && t.Fault == nil:
-		a.logger.Info(msgCylinderBack, "device_id", t.DeviceID)
-	case !lost && was:
-		return // still faulted, lost_at not yet re-set: keep "lost"
+	since, was := dt.lostSince[t.DeviceID]
+	if was && (t.Fault == nil || !t.Fault.Since.Equal(since)) {
+		a.logger.Info(msgCylinderBack, "device_id", t.DeviceID, "lost_since", since)
+		delete(dt.lostSince, t.DeviceID)
+		was = false
 	}
-	if lost {
-		dt.lost[t.DeviceID] = true
-	} else {
-		delete(dt.lost, t.DeviceID)
+	if f := t.Fault; f != nil && f.LostAt != nil && !was {
+		a.logger.Warn(msgCylinderLost, "device_id", t.DeviceID, "reason", string(f.Reason),
+			"since", f.Since.Time, "lost_at", f.LostAt.Time, "errors", errorCodes(f.Errors))
+		dt.lostSince[t.DeviceID] = f.Since.Time
 	}
 }
 

@@ -310,3 +310,42 @@ func mustJSON(t *testing.T, b []byte, v any) {
 type canonicalSink struct{ events []model.CanonicalEvent }
 
 func (c *canonicalSink) OnCanonicalEvent(ev model.CanonicalEvent) { c.events = append(c.events, ev) }
+
+// Retained tank messages are QoS 0 and a reconnect delivers only the
+// latest, so a restore can be missed. Each blind spell is keyed on
+// fault.since, which washhouse holds per spell: lost (since A), restore
+// missed, blind again (since B), lost again (since B) logs restored once
+// and lost twice (#101).
+func TestCylinderLostEpisodesKeyedOnSince(t *testing.T) {
+	r := newRig(t, at(time.Hour))
+	r.configure(right)
+	r.online()
+	tank := func(since time.Time, lost bool, sweep time.Duration) []byte {
+		tk, err := wire.DecodeTank(golden(t, "tank-fault.golden"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tk.SweepAt = &wire.Time{Time: at(sweep)}
+		tk.Timestamp = wt(at(sweep))
+		tk.Fault.Since = wt(since)
+		tk.Fault.LostAt = nil
+		if lost {
+			tk.Fault.LostAt = &wire.Time{Time: since.Add(5 * time.Minute)}
+		}
+		b, err := wire.EncodeTank(tk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	a, b := at(time.Minute), at(3*time.Hour)
+	r.tank(tank(a, true, 10*time.Minute), false)
+	r.tank(tank(b, false, 3*time.Hour+time.Minute), false)
+	r.tank(tank(b, true, 3*time.Hour+6*time.Minute), false)
+	if got := r.logs.count(msgCylinderBack); got != 1 {
+		t.Errorf("restored logged %d times, want 1", got)
+	}
+	if got := r.logs.count(msgCylinderLost); got != 2 {
+		t.Errorf("lost logged %d times, want 2", got)
+	}
+}

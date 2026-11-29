@@ -666,7 +666,7 @@ components:
         state:
           type: string
           description: washhouse's tank state.
-          enum: [idle, heating, drawing, cooling, unknown]
+          enum: [heating, drawing, cooling, unknown]
         heat_source:
           type: string
           nullable: true
