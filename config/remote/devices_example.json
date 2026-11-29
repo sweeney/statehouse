@@ -1,6 +1,6 @@
 {
   "central_heating": {
-    "class": "binary_state_device",
+    "class": "scheduled_binary_device",
     "covers": "house",
     "display_name": "Central heating",
     "floor": "ground",
@@ -23,7 +23,7 @@
     "room": "ground.hallway"
   },
   "hot_water": {
-    "class": "binary_state_device",
+    "class": "scheduled_binary_device",
     "covers": "house",
     "display_name": "Hot water",
     "floor": "ground",

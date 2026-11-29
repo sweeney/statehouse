@@ -117,6 +117,14 @@ func IsBinaryState(class string) bool {
 	return class == ClassBinaryState || class == ClassScheduledBinary
 }
 
+// CountsAsActiveDevice reports whether a device of class, while active,
+// counts towards the house's active devices (house.active_devices and the
+// summary's active_count). A fridge's compressor cycles are background
+// operation, and a boiler channel runs on a timer.
+func CountsAsActiveDevice(class string) bool {
+	return class != ClassContinuous && class != ClassScheduledBinary
+}
+
 // Resolution describes which config path classified this device.
 type Resolution string
 
