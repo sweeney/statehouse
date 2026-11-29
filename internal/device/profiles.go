@@ -75,6 +75,15 @@ const (
 	// declares its own room or has none (decided on #83). See Profile.PartOf.
 	ClassApplianceProbe = "appliance_probe"
 	ClassUnclassified   = "unclassified"
+
+	// ClassHotWaterSystem is washhouse's hot water system as a whole: the
+	// cylinders' totals and low_hot_water (scheme washhouse, primary
+	// "system"). ClassHotWaterCylinder is one cylinder's estimates (primary
+	// washhouse's device_id). Both are passive: never occupancy-relevant,
+	// never counted active. Hot water draws reach occupancy as activity
+	// signals instead (internal/adapter/washhouse).
+	ClassHotWaterSystem   = "hot_water_system"
+	ClassHotWaterCylinder = "hot_water_cylinder"
 )
 
 // IsPassiveSensor reports whether class is a measurement-only sensor
@@ -92,7 +101,8 @@ const (
 func IsPassiveSensor(class string) bool {
 	return class == ClassEnvironmentalSensor || class == ClassUPSSensor ||
 		class == ClassEnergyMeter || class == ClassFireAlarm ||
-		class == ClassApplianceProbe
+		class == ClassApplianceProbe ||
+		class == ClassHotWaterSystem || class == ClassHotWaterCylinder
 }
 
 // Resolution describes which config path classified this device.

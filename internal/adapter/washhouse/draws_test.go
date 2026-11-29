@@ -23,11 +23,39 @@ type fakeEngine struct {
 	records []model.ActivityRecord
 	ingests int
 	clears  map[string][]time.Time
+
+	configured map[string]bool
+	readings   map[string][]model.Reading
+	avail      map[string]model.Availability
 }
 
 func newFake(now time.Time) *fakeEngine {
-	return &fakeEngine{now: now, signals: map[string]model.ActivitySignal{}, clears: map[string][]time.Time{}}
+	return &fakeEngine{now: now, signals: map[string]model.ActivitySignal{}, clears: map[string][]time.Time{},
+		configured: map[string]bool{}, readings: map[string][]model.Reading{}, avail: map[string]model.Availability{}}
 }
+
+// The device side: configured primaries, readings and availability by
+// primary.
+func (f *fakeEngine) Configured(id model.DeviceIdentity) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return id.Scheme == SchemeName && f.configured[id.Primary]
+}
+
+func (f *fakeEngine) IngestReading(id model.DeviceIdentity, _ string, r model.Reading) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readings[id.Primary] = append(f.readings[id.Primary], r)
+	f.avail[id.Primary] = model.AvailabilityOnline
+}
+
+func (f *fakeEngine) SetAvailability(id model.DeviceIdentity, _ string, a model.Availability) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.avail[id.Primary] = a
+}
+
+func (f *fakeEngine) DeclareAvailabilitySource(model.DeviceIdentity, string) {}
 
 func (f *fakeEngine) Now() time.Time {
 	f.mu.Lock()

@@ -96,6 +96,13 @@ func NewEngine(cfg config.Config, store *Store, clock testutil.Clock) *Engine {
 // it is the difference between coherent state and nonsense.
 func (e *Engine) Now() time.Time { return e.clock.Now() }
 
+// Configured reports whether identity resolves to an entry in the devices
+// namespace. An adapter that must not create unclassified devices with
+// derived ids (which are sticky) checks it before reporting one.
+func (e *Engine) Configured(identity model.DeviceIdentity) bool {
+	return e.snap().resolver.ConfiguredID(identity) != ""
+}
+
 // AddDerivedSink registers a sink for derived events. Sinks are
 // invoked synchronously in registration order.
 func (e *Engine) AddDerivedSink(s EventSink) {
@@ -360,6 +367,14 @@ func (e *Engine) IngestReading(identity model.DeviceIdentity, sourceTopic string
 		if reading.RSSI != nil {
 			v := *reading.RSSI
 			l.RSSI = &v
+		}
+		// Hot water snapshots replace the whole object: a figure washhouse
+		// turns null is unknown now, not the last value.
+		if reading.HotWaterSystem != nil {
+			l.HotWaterSystem = reading.HotWaterSystem.Clone()
+		}
+		if reading.HotWaterCylinder != nil {
+			l.HotWaterCylinder = reading.HotWaterCylinder.Clone()
 		}
 		// Activity sub-state. While silent the public activity stays
 		// unknown; the runtime carries on and is restored from once the

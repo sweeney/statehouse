@@ -110,8 +110,12 @@ func TestReplayFixtures(t *testing.T) {
 			r.online()
 			r.replay(msgs, false)
 
-			if w := r.logs.atLeast(slog.LevelWarn); len(w) > 0 {
-				t.Fatalf("warnings: %v", w[:min(3, len(w))])
+			// Nothing refused. (A cylinder lost is a real warning: right-bus-lost
+			// has one, and most fixtures end with tanktemp's input stopping.)
+			for _, w := range r.logs.atLeast(slog.LevelWarn) {
+				if w.msg != msgCylinderLost {
+					t.Fatalf("warning: %v", w)
+				}
 			}
 			ends := drawsEnded(t, msgs)
 			if len(ends) == 0 {

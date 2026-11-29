@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/sweeney/statehouse/internal/model"
 )
 
 // specSchemaProperties returns the property names declared for one schema in the
@@ -97,6 +99,12 @@ var documentedSchemas = map[string]any{
 	// object gets the bidirectional check and TestSpecMetricsResponseDocuments-
 	// TheAuthBlock pins that MetricsResponse actually references it.
 	"AuthMetrics": authMetricsJSON{},
+	// The hot water snapshots inside LatestResponse (washhouse).
+	"HotWaterSystem":   model.HotWaterSystem{},
+	"HotWaterPartial":  model.HotWaterPartial{},
+	"ContinuousFlow":   model.ContinuousFlow{},
+	"HotWaterCylinder": model.HotWaterCylinder{},
+	"HotWaterFault":    model.HotWaterFault{},
 }
 
 // The path coverage test catches a route that is missing from the spec, but nothing

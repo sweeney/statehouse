@@ -566,6 +566,10 @@ components:
         rssi_dbm:
           type: integer
           description: Wi-Fi RSSI in dBm.
+        hot_water_system:
+          $ref: "#/components/schemas/HotWaterSystem"
+        hot_water_cylinder:
+          $ref: "#/components/schemas/HotWaterCylinder"
         last_seen:
           type: string
           format: date-time
@@ -579,6 +583,166 @@ components:
           type: boolean
           description: True when last_seen exceeds the class staleness threshold.
 
+    HotWaterSystem:
+      type: object
+      description: >-
+        The hot water system as a whole (class hot_water_system), relayed
+        from washhouse and never judged by statehouse. A snapshot: each
+        reading replaces it whole, so null means unknown now, never 0.
+      required: [stored_kwh, usable_l40, usable_l40_low, low_hot_water, partial, continuous_flow]
+      properties:
+        stored_kwh:
+          type: number
+          format: double
+          nullable: true
+          description: Stored heat above the inlet, both cylinders summed. Null while any cylinder is blind.
+        usable_l40:
+          type: number
+          format: double
+          nullable: true
+          description: Litres usable at 40 °C, summed; an upper bound. Null while any cylinder is blind.
+        usable_l40_low:
+          type: number
+          format: double
+          nullable: true
+          description: Litres usable at 40 °C, summed; the figure to plan on. Null while any cylinder is blind.
+        low_hot_water:
+          type: boolean
+          nullable: true
+          description: washhouse's verdict, with its hysteresis. Null when it can't tell; never true from a partial.
+        partial:
+          allOf:
+            - $ref: "#/components/schemas/HotWaterPartial"
+          nullable: true
+          description: The known cylinders' totals while one or more are blind; lower bounds, never folded into the totals.
+        continuous_flow:
+          allOf:
+            - $ref: "#/components/schemas/ContinuousFlow"
+          nullable: true
+          description: Creep through the meter while it lasts. Never occupancy.
+    HotWaterPartial:
+      type: object
+      required: [missing, stored_kwh, usable_l40, usable_l40_low]
+      properties:
+        missing:
+          type: array
+          items:
+            type: string
+          description: The blind cylinders' washhouse device ids.
+        stored_kwh:
+          type: number
+          format: double
+        usable_l40:
+          type: number
+          format: double
+        usable_l40_low:
+          type: number
+          format: double
+    ContinuousFlow:
+      type: object
+      required: [since, last, litres, flow_l_min]
+      properties:
+        since:
+          type: string
+          format: date-time
+        last:
+          type: string
+          format: date-time
+        litres:
+          type: number
+          format: double
+        flow_l_min:
+          type: number
+          format: double
+    HotWaterCylinder:
+      type: object
+      description: >-
+        One cylinder's estimates (class hot_water_cylinder), relayed from
+        washhouse: not probe readings, which are their own devices. A
+        snapshot: each reading replaces it whole, so null means unknown now.
+        A blind cylinder stays online, with null figures and fault set.
+      required: [state, heat_source, sweep_at, stored_kwh, mean_c, top_c, hot_l, usable_l40, usable_l40_low, power_kw, probes_ok, probes_total, fault]
+      properties:
+        state:
+          type: string
+          description: washhouse's tank state.
+          enum: [idle, heating, drawing, cooling, unknown]
+        heat_source:
+          type: string
+          nullable: true
+          enum: [hw, ch, null]
+          description: What is heating it, while heating.
+        sweep_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: The tanktemp sweep these figures come from. Freshness (last_seen) is judged on it.
+        stored_kwh:
+          type: number
+          format: double
+          nullable: true
+          description: Stored heat above the inlet.
+        mean_c:
+          type: number
+          format: double
+          nullable: true
+          description: Mean water temperature.
+        top_c:
+          type: number
+          format: double
+          nullable: true
+          description: Top water temperature.
+        hot_l:
+          type: number
+          format: double
+          nullable: true
+          description: Litres above 40 °C.
+        usable_l40:
+          type: number
+          format: double
+          nullable: true
+          description: Litres usable at 40 °C; an upper bound.
+        usable_l40_low:
+          type: number
+          format: double
+          nullable: true
+          description: Litres usable at 40 °C; the figure to plan on.
+        power_kw:
+          type: number
+          format: double
+          nullable: true
+          description: Heating (positive) or cooling power.
+        probes_ok:
+          type: integer
+          nullable: true
+        probes_total:
+          type: integer
+          nullable: true
+        fault:
+          allOf:
+            - $ref: "#/components/schemas/HotWaterFault"
+          nullable: true
+          description: Why the cylinder is or was blind; null when it isn't.
+    HotWaterFault:
+      type: object
+      required: [reason, since, errors, lost_at]
+      properties:
+        reason:
+          type: string
+          description: "Open vocabulary: probes, stale, tanktemp_offline, or one not yet known."
+        since:
+          type: string
+          format: date-time
+        errors:
+          type: object
+          additionalProperties:
+            type: integer
+          description: tanktemp's error codes in its latest sweep, counted.
+        lost_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When washhouse declared the cylinder lost; null until then. Holds until restored.
     Extremum:
       type: object
       required: [value, at]

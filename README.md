@@ -405,6 +405,12 @@ Device classes today:
 - `ups_sensor` — UPS devices. Measurement-only like `environmental_sensor`
   but carries UPS-specific fields: `on_battery`, `low_battery`,
   `battery_runtime_mins`.
+- `hot_water_system` / `hot_water_cylinder` — washhouse's hot water system
+  and each cylinder (scheme `washhouse`). Measurement-only: the figures are
+  washhouse's estimates, relayed as one `latest.hot_water_system` or
+  `latest.hot_water_cylinder` object that each reading replaces whole (null
+  means unknown), and not written to Influx. Staleness defaults to 180 s.
+  Draws reach occupancy as activity signals, not through these devices.
 - `energy_meter` — whole-home electricity meters and IHD devices. Reports
   cumulative kWh and instantaneous power. No cycles, no occupancy
   contribution.

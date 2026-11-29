@@ -11,6 +11,10 @@ func StalenessSecondsForClass(class string, override *int) float64 {
 		return 900
 	case ClassBinaryState:
 		return 3600
+	case ClassHotWaterSystem, ClassHotWaterCylinder:
+		// washhouse refreshes about every 30 s but can hold State for
+		// thermal.stale_after (2 min); a cylinder is judged on sweep_at.
+		return 180
 	default:
 		return 3600
 	}
