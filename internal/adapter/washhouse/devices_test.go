@@ -88,7 +88,7 @@ func TestSystemDevice(t *testing.T) {
 	}
 
 	// The same figures again, under the heartbeat: not written.
-	r.f.set(at(time.Hour + time.Minute))
+	r.f.set(at(time.Hour + 30*time.Second))
 	r.state(stateMsg(t, at(8*time.Minute), nil), false) // active_draw changes nothing here
 	if n := len(r.readings(systemPrimary)); n != 1 {
 		t.Errorf("readings = %d after an unchanged State, want 1", n)
@@ -347,5 +347,15 @@ func TestCylinderLostEpisodesKeyedOnSince(t *testing.T) {
 	}
 	if got := r.logs.count(msgCylinderLost); got != 2 {
 		t.Errorf("lost logged %d times, want 2", got)
+	}
+}
+
+// The system device is written only on a change or the heartbeat, so the
+// heartbeat must come inside the class's staleness window, or an
+// unchanged system reads stale (#101).
+func TestSystemHeartbeatInsideStaleness(t *testing.T) {
+	stale := time.Duration(device.StalenessSecondsForClass(device.ClassHotWaterSystem, nil)) * time.Second
+	if systemHeartbeat >= stale/2 {
+		t.Errorf("heartbeat %v isn't well inside staleness %v", systemHeartbeat, stale)
 	}
 }

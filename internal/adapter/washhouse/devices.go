@@ -35,8 +35,9 @@ import (
 const (
 	systemPrimary = "system"
 	// systemHeartbeat: the system device is written on any change, and at
-	// least this often while washhouse is publishing.
-	systemHeartbeat = 5 * time.Minute
+	// least this often while washhouse is publishing: well inside the
+	// class staleness (180 s), so an unchanged system never reads stale.
+	systemHeartbeat = time.Minute
 )
 
 const (
