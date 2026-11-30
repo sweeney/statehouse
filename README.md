@@ -368,7 +368,10 @@ Available adapters today:
 - `internal/adapter/boiler` — [sweeney/boiler-sensor](https://github.com/sweeney/boiler-sensor)
   CH/HW relay events + lifecycle. Off by default; enable in config.
 - `internal/adapter/ups` — Network UPS Tools (NUT) devices publishing
-  aggregated state to `ups/{upsname}/state`. Off by default.
+  aggregated state to `ups/{upsname}/state`. Off by default. ups-mqtt's
+  "daemon gone" (`online: false`) and "UPS unreachable" (`ups_reachable:
+  false`) messages on that topic make the UPS offline, keeping its last
+  figures, until the next reading.
 - `internal/adapter/climate` — weather stations publishing per-location
   observations to `{base}/{location}/observation`. Off by default.
 - `internal/adapter/meter` — Glow/SMETS2 smart meters publishing to

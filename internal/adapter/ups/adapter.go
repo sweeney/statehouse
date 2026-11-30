@@ -3,9 +3,16 @@
 //
 //	ups/{upsname}/state
 //
-// Each message carries a "variables" map of raw NUT metrics plus a
+// A reading carries a "variables" map of raw NUT metrics plus a
 // pre-computed "computed" block with derived values. The adapter reads
 // from "computed" where possible to avoid re-implementing NUT maths.
+//
+// The same topic also says when the UPS can't be read (ups-mqtt #35,
+// statehouse #104): {"online":false,…} is ups-mqtt's LWT or clean-shutdown
+// notice, and {"ups_reachable":false,"unreachable_since":…,"cause":…} means
+// ups-mqtt is up but NUT isn't answering. Neither is a reading: the UPS goes
+// offline, its last figures stand and go stale, and the next reading brings
+// it back.
 package ups
 
 import (
@@ -13,6 +20,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sweeney/statehouse/internal/adapter/timeutil"
 	"github.com/sweeney/statehouse/internal/adapter/validate"
@@ -22,11 +30,23 @@ import (
 
 const SchemeName = "ups"
 
+const (
+	msgUnreachable = "ups unreachable"
+	msgDaemonGone  = "ups-mqtt gone"
+	msgReadable    = "ups readable again"
+)
+
 // Adapter implements adapter.Adapter for NUT-via-MQTT UPS devices.
 type Adapter struct {
 	engine *state.Engine
 	base   string
 	logger *slog.Logger
+
+	mu sync.Mutex
+	// down is, per UPS label, why it can't be read: the unreachable
+	// episode's unreachable_since, or "gone" for the LWT. Absent while
+	// readable. It only keeps the log to one line per episode.
+	down map[string]string
 }
 
 // New returns an Adapter watching the given base topic prefix
@@ -35,7 +55,7 @@ func New(engine *state.Engine, base string, logger *slog.Logger) *Adapter {
 	if base == "" {
 		base = "ups"
 	}
-	return &Adapter{engine: engine, base: base, logger: logger}
+	return &Adapter{engine: engine, base: base, logger: logger, down: map[string]string{}}
 }
 
 func (a *Adapter) Name() string { return SchemeName }
@@ -60,6 +80,15 @@ type upsPayload struct {
 	UPSName   string            `json:"ups_name"`
 	Variables map[string]string `json:"variables"`
 	Computed  *upsComputed      `json:"computed"`
+
+	// Online is false on ups-mqtt's LWT and clean-shutdown notice; it is
+	// never sent true.
+	Online *bool `json:"online"`
+	// UPSReachable is true on a reading and false when NUT isn't
+	// answering. A publisher older than ups-mqtt #35 sends neither key.
+	UPSReachable     *bool  `json:"ups_reachable"`
+	UnreachableSince string `json:"unreachable_since"`
+	Cause            string `json:"cause"`
 }
 
 func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
@@ -88,6 +117,27 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 				"topic_name", upsName, "payload_name", p.UPSName, "topic", topic)
 		}
 	}
+
+	id := model.DeviceIdentity{Scheme: SchemeName, Primary: upsName, Display: upsName}
+	switch {
+	case p.Online != nil && !*p.Online:
+		// Info, not warn: the LWT fires on every ups-mqtt reconnect and
+		// deploy, a reading close behind. If it lasts, the engine's own
+		// offline transition says so.
+		a.noteDown(upsName, "gone", func(l *slog.Logger) {
+			l.Info(msgDaemonGone, "ups", upsName, "topic", topic, "timestamp", p.Timestamp)
+		})
+		a.engine.ReportOffline(id, topic)
+		return
+	case p.UPSReachable != nil && !*p.UPSReachable:
+		a.noteDown(upsName, "unreachable "+p.UnreachableSince, func(l *slog.Logger) {
+			l.Warn(msgUnreachable, "ups", upsName, "topic", topic,
+				"cause", p.Cause, "unreachable_since", p.UnreachableSince)
+		})
+		a.engine.ReportOffline(id, topic)
+		return
+	}
+	a.noteReadable(upsName)
 
 	// now comes from the engine, never the wall clock: it both sanitises the
 	// publisher timestamp and stamps the reading, so it has to share a time
@@ -134,9 +184,35 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 		}
 	}
 
-	id := model.DeviceIdentity{Scheme: SchemeName, Primary: upsName, Display: upsName}
 	a.engine.EnsureDiscovered(id, topic)
 	a.engine.IngestReading(id, topic, r)
+}
+
+// noteDown logs, once per episode, why a UPS can't be read.
+func (a *Adapter) noteDown(upsName, why string, log func(*slog.Logger)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.down[upsName] == why {
+		return
+	}
+	a.down[upsName] = why
+	if a.logger != nil {
+		log(a.logger)
+	}
+}
+
+// noteReadable logs a UPS that can be read again.
+func (a *Adapter) noteReadable(upsName string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	why, was := a.down[upsName]
+	if !was {
+		return
+	}
+	delete(a.down, upsName)
+	if a.logger != nil {
+		a.logger.Info(msgReadable, "ups", upsName, "was", why)
+	}
 }
 
 // upsNameFromTopic extracts the UPS name from base/upsname/state.
