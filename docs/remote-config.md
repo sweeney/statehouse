@@ -104,7 +104,7 @@ unless `enabled` is `false`.
 |---|---|---|
 | `zigbee2mqtt` | `zigbee2mqtt` | `{base}/#` |
 | `boiler` | `energy/boiler/sensor` | `{base}/events`, `{base}/system` (sweeney/boiler-sensor CH/HW relay state) |
-| `ups` | `ups` | `{base}/+/state` (NUT via MQTT) |
+| `ups` | `ups` | `{base}/+/state` (NUT via MQTT, sweeney/ups-mqtt). Besides readings, ups-mqtt's `{"online":false}` (its LWT or clean shutdown) and `{"ups_reachable":false,…}` (NUT not answering) make the UPS offline, debounced, with its last figures kept and no reading taken; the next reading brings it back. Each is logged at warn once per episode, with `cause` and `unreachable_since` for the latter. Otherwise a UPS's availability comes from its readings, so the silence rule still applies to it. |
 | `climate` | `climate` | `{base}/#` (weather station observations) |
 | `meter` | `energy` | `{base}/+/SENSOR/...` (Glow/SMETS2 smart meter) |
 | `intercom` | `asterisk` | `{base}/#` (Asterisk via MQTT; in-flight calls as activity signals) |

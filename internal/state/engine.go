@@ -510,6 +510,22 @@ func (e *Engine) IngestReading(identity model.DeviceIdentity, sourceTopic string
 // reported by an adapter. Offline transitions are debounced; online
 // transitions are immediate.
 func (e *Engine) SetAvailability(identity model.DeviceIdentity, sourceTopic string, a model.Availability) {
+	e.setAvailability(identity, sourceTopic, a, true)
+}
+
+// ReportOffline is for an adapter whose device is known to be up only from
+// its readings, but whose publisher can also say it can't read the device
+// (ups-mqtt's "UPS unreachable" and its LWT, #104). The device goes offline
+// as through SetAvailability, debounced, and stays offline, silence or not,
+// until a live reading brings it back. Unlike SetAvailability it doesn't
+// take over the device's availability for good: once a reading has brought
+// it back, the silence rule (#93) applies again, since the publisher has no
+// availability signal of its own and can hang without a word.
+func (e *Engine) ReportOffline(identity model.DeviceIdentity, sourceTopic string) {
+	e.setAvailability(identity, sourceTopic, model.AvailabilityOffline, false)
+}
+
+func (e *Engine) setAvailability(identity model.DeviceIdentity, sourceTopic string, a model.Availability, explicit bool) {
 	snap := e.snap()
 	id := e.EnsureDiscovered(identity, sourceTopic)
 	now := e.clock.Now()
@@ -520,9 +536,11 @@ func (e *Engine) SetAvailability(identity model.DeviceIdentity, sourceTopic stri
 		restored   *activityChange
 	)
 	e.store.withEntry(id, func(ent *deviceEntry) {
-		// The adapter has its own availability signal for this device, so
-		// silence never overrides it (#93).
-		ent.explicitAvailability = true
+		if explicit {
+			// The adapter has its own availability signal for this device,
+			// so silence never overrides it (#93).
+			ent.explicitAvailability = true
+		}
 		switch a {
 		case model.AvailabilityOnline:
 			if ent.Device.Availability != model.AvailabilityOnline {
@@ -778,7 +796,10 @@ func (e *Engine) Tick() {
 			// Silence rule (#93): a device with no availability signal of
 			// its own that has sent nothing for the silence window is no
 			// longer known to be up, or to be doing what it last did.
-			if ent.explicitAvailability || ent.silent || ent.Device.Latest.LastSeen.IsZero() {
+			// An adapter's word that the device is offline (ReportOffline)
+			// stands until a reading clears it: silence says less.
+			if ent.explicitAvailability || ent.silent || ent.Device.Latest.LastSeen.IsZero() ||
+				ent.availabilityOfflineAt != nil {
 				return
 			}
 			window := silenceWindow(snap.cfg, ent.Device.Class)
