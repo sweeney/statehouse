@@ -121,8 +121,11 @@ func (a *Adapter) HandleMessage(topic string, payload []byte, retained bool) {
 	id := model.DeviceIdentity{Scheme: SchemeName, Primary: upsName, Display: upsName}
 	switch {
 	case p.Online != nil && !*p.Online:
+		// Info, not warn: the LWT fires on every ups-mqtt reconnect and
+		// deploy, a reading close behind. If it lasts, the engine's own
+		// offline transition says so.
 		a.noteDown(upsName, "gone", func(l *slog.Logger) {
-			l.Warn(msgDaemonGone, "ups", upsName, "topic", topic, "timestamp", p.Timestamp)
+			l.Info(msgDaemonGone, "ups", upsName, "topic", topic, "timestamp", p.Timestamp)
 		})
 		a.engine.ReportOffline(id, topic)
 		return

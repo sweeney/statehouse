@@ -241,6 +241,7 @@ func (e *Engine) IngestReading(identity model.DeviceIdentity, sourceTopic string
 		// about now: record its values but leave availability alone, and
 		// hold activity at unknown if we have no current word either.
 		if isLive(reading, now, silenceWindow(snap.cfg, ent.Device.Class)) {
+			ent.reportedOffline = false
 			if ent.Device.Availability != model.AvailabilityOnline {
 				ent.Device.Availability = model.AvailabilityOnline
 				ent.availabilityOfflineAt = nil
@@ -540,9 +541,12 @@ func (e *Engine) setAvailability(identity model.DeviceIdentity, sourceTopic stri
 			// The adapter has its own availability signal for this device,
 			// so silence never overrides it (#93).
 			ent.explicitAvailability = true
+		} else if a == model.AvailabilityOffline {
+			ent.reportedOffline = true
 		}
 		switch a {
 		case model.AvailabilityOnline:
+			ent.reportedOffline = false
 			if ent.Device.Availability != model.AvailabilityOnline {
 				ent.Device.Availability = model.AvailabilityOnline
 				ent.availabilityOfflineAt = nil
@@ -799,7 +803,7 @@ func (e *Engine) Tick() {
 			// An adapter's word that the device is offline (ReportOffline)
 			// stands until a reading clears it: silence says less.
 			if ent.explicitAvailability || ent.silent || ent.Device.Latest.LastSeen.IsZero() ||
-				ent.availabilityOfflineAt != nil {
+				ent.reportedOffline {
 				return
 			}
 			window := silenceWindow(snap.cfg, ent.Device.Class)

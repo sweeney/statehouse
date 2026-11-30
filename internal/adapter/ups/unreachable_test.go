@@ -215,8 +215,10 @@ func TestUnreachable_Logged(t *testing.T) {
 
 	buf.Reset()
 	a.HandleMessage(topic, []byte(daemonGone), false)
-	if out := buf.String(); !strings.Contains(out, msgDaemonGone) || !strings.Contains(out, "level=WARN") {
-		t.Errorf("daemon gone not logged at warn:\n%s", out)
+	// Info, not warn: the LWT fires on every ups-mqtt reconnect and deploy.
+	// The engine's offline transition is the signal if it lasts.
+	if out := buf.String(); !strings.Contains(out, msgDaemonGone) || !strings.Contains(out, "level=INFO") {
+		t.Errorf("daemon gone not logged at info:\n%s", out)
 	}
 
 	buf.Reset()
@@ -239,5 +241,55 @@ func TestUnreachable_OldPublisherReadingIsAReading(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), msgReadable) {
 		t.Errorf("a first reading isn't a recovery:\n%s", buf.String())
+	}
+}
+
+// ups-mqtt's LWT fires on every reconnect and deploy, with a reading about
+// 2 s behind it: inside the offline debounce, the UPS never goes offline.
+func TestUnreachable_ReconnectInsideDebounceStaysOnline(t *testing.T) {
+	a, engine, store, clock, _ := mkLogged(t)
+	a.HandleMessage(topic, []byte(readingNew), false)
+	clock.Advance(time.Minute)
+	a.HandleMessage(topic, []byte(daemonGone), false)
+	if d := get(t, store); d.Availability != model.AvailabilityOfflinePending {
+		t.Fatalf("availability %q right after the LWT, want offline_pending", d.Availability)
+	}
+	clock.Advance(2 * time.Second)
+	back := strings.Replace(readingNew, "2026-11-19T15:00:00Z", clock.Now().Format(time.RFC3339), 1)
+	a.HandleMessage(topic, []byte(back), false)
+	settle(engine, clock)
+	if d := get(t, store); d.Availability != model.AvailabilityOnline {
+		t.Errorf("availability %q, want online: the reading came inside the debounce", d.Availability)
+	}
+}
+
+// With no offline debounce the UPS goes offline at once, and the adapter's
+// offline must still outlast silence (review of #105).
+func TestUnreachable_NoDebounceOfflineOutlastsSilence(t *testing.T) {
+	for name, payload := range map[string]string{"unreachable": unreachable, "daemon gone": daemonGone} {
+		t.Run(name, func(t *testing.T) {
+			cfg := sensorCfg()
+			cfg.Availability.OfflineDebounce = 0
+			store := state.NewStore()
+			clock := testutil.NewFakeClock(t0)
+			engine := state.NewEngine(cfg, store, clock)
+			a := New(engine, "ups", nil)
+			a.HandleMessage(topic, []byte(readingNew), false)
+			clock.Advance(time.Minute)
+			a.HandleMessage(topic, []byte(payload), false)
+			if d := get(t, store); d.Availability != model.AvailabilityOffline {
+				t.Fatalf("availability %q, want offline at once", d.Availability)
+			}
+			for i := 0; i < 15; i++ { // 15 h, past the 10 h silence window
+				clock.Advance(time.Hour)
+				if payload == unreachable {
+					a.HandleMessage(topic, []byte(payload), false)
+				}
+				engine.Tick()
+				if d := get(t, store); d.Availability != model.AvailabilityOffline {
+					t.Fatalf("hour %d: availability %q, want offline", i+1, d.Availability)
+				}
+			}
+		})
 	}
 }

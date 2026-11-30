@@ -35,10 +35,13 @@ type deviceEntry struct {
 	Runtime *device.Runtime
 
 	// availabilityOfflineAt is non-nil once the adapter signalled
-	// offline; it stays in offline_pending until the debounce elapses. It
-	// is cleared when the device comes back online, and while it is set
-	// the silence rule leaves the device alone.
+	// offline; it stays in offline_pending until the debounce elapses.
 	availabilityOfflineAt *time.Time
+
+	// reportedOffline is set by Engine.ReportOffline and cleared when the
+	// device comes back online. While it is set the silence rule leaves the
+	// device alone: the adapter's offline says more than silence does.
+	reportedOffline bool
 
 	// explicitAvailability is set once an adapter has reported availability
 	// for this device through SetAvailability. Such a device is exempt from
