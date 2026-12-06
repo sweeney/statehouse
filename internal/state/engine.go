@@ -35,6 +35,11 @@ type CanonicalSink interface {
 // state machines, derives whole-house state, and emits derived
 // events to all registered sinks.
 type Engine struct {
+	// pending holds restored readings for devices not discovered yet
+	// (RestoreLatest), applied when they are.
+	pendingMu sync.Mutex
+	pending   map[string]model.Latest
+
 	cfgMu    sync.RWMutex
 	cfg      config.Config
 	resolver *device.Resolver
@@ -153,6 +158,7 @@ func (e *Engine) EnsureDiscovered(identity model.DeviceIdentity, sourceTopic str
 	if _, exists := e.store.Get(id); !exists {
 		rt := device.NewRuntime(prof, snap.cfg.Energy.MaxIntegrationGap)
 		e.store.Upsert(id, dev, rt)
+		e.applyPending(id)
 		e.emitDerived(model.DerivedEvent{
 			ID:          newEventID(),
 			Timestamp:   e.clock.Now(),
@@ -260,6 +266,12 @@ func (e *Engine) IngestReading(identity model.DeviceIdentity, sourceTopic string
 			ent.Runtime.SeedCounter(*reading.EnergyKWh)
 		}
 		outcome = ent.Runtime.OnReading(reading.Timestamp, reading)
+		// A Latest restored from before a restart is a placeholder: the
+		// first real reading replaces it whole, so a field it lacks isn't
+		// shown as fresh (#111).
+		if ent.restored && !reading.UndatedReplay {
+			ent.Device.Latest, ent.restored = model.Latest{}, false
+		}
 		// Push latest measurements onto the public record.
 		l := &ent.Device.Latest
 		// LastSeen only moves forward: an out-of-order or old dated reading
@@ -1068,4 +1080,70 @@ func newEventID() string {
 		return fmt.Sprintf("evt_%d", time.Now().UnixNano())
 	}
 	return "evt_" + hex.EncodeToString(b[:])
+}
+
+// RestoreLatest seeds a device's last reading from before a restart (#111):
+// statehouse's own retained house/state/devices/<id> message, read back at
+// start. Otherwise a device known before its first reading (configured, or
+// from the z2m bridge list) is republished with an empty latest over that
+// message, and a report-on-change sensor can stay empty for hours.
+//
+// It sets Latest only: no canonical or derived events, no activity or
+// availability change, and LastSeen stays the reading's own, so staleness
+// is truthful. It applies only to a device the store has, with no reading
+// yet, of a quiet-sensor class (restorableClass). It reports whether it did.
+//
+// For a device not discovered yet, the reading is kept and applied when it
+// is (the seed's retained messages can arrive before the zigbee bridge
+// list); it then reports false.
+func (e *Engine) RestoreLatest(id string, l model.Latest) bool {
+	if l.LastSeen.IsZero() {
+		return false
+	}
+	if _, ok := e.store.Get(id); !ok {
+		e.pendingMu.Lock()
+		if e.pending == nil {
+			e.pending = map[string]model.Latest{}
+		}
+		e.pending[id] = l
+		e.pendingMu.Unlock()
+		return false
+	}
+	return e.restoreInto(id, l)
+}
+
+// applyPending restores a reading kept for id before it was discovered.
+func (e *Engine) applyPending(id string) {
+	e.pendingMu.Lock()
+	l, ok := e.pending[id]
+	delete(e.pending, id)
+	e.pendingMu.Unlock()
+	if ok {
+		e.restoreInto(id, l)
+	}
+}
+
+func (e *Engine) restoreInto(id string, l model.Latest) bool {
+	restored := false
+	e.store.withEntry(id, func(ent *deviceEntry) {
+		if !restorableClass(ent.Device.Class) || !ent.Device.Latest.LastSeen.IsZero() {
+			return
+		}
+		ent.Device.Latest, ent.restored = l, true
+		restored = true
+	})
+	return restored
+}
+
+// restorableClass: the quiet sensors, which can go hours between reports.
+// Not a class carrying power: a stale power figure would count in the
+// house electricity sums until the device next reports (within seconds
+// for a plug, the meter or a UPS anyway). Not the hot water devices: they
+// come back from washhouse's own retained messages at once.
+func restorableClass(class string) bool {
+	switch class {
+	case device.ClassEnvironmentalSensor, device.ClassFireAlarm, device.ClassApplianceProbe:
+		return true
+	}
+	return false
 }

@@ -117,6 +117,20 @@ func main() {
 		logger.Warn("mqtt connect failed; will retry in background", "error", err)
 	}
 
+	// Seed each device's last reading from statehouse's own retained
+	// messages before a restart (#111). Subscribed before the adapters, so
+	// it is there before devices are discovered; the engine keeps a seed for
+	// a device not discovered yet, applies it to quiet sensors with no
+	// reading, and lets the first real reading replace it.
+	seed := httpapi.SeedHandler(cfg.MQTT.PublishPrefix, func(id string, l model.Latest) bool {
+		ok := engine.RestoreLatest(id, l)
+		logger.Debug("seeded last reading from retained message", "device", id, "last_seen", l.LastSeen, "applied_now", ok)
+		return ok
+	})
+	if err := mqttClient.Subscribe(cfg.MQTT.PublishPrefix+"/state/devices/+", 0, seed); err != nil {
+		logger.Warn("mqtt subscribe failed", "topic", cfg.MQTT.PublishPrefix+"/state/devices/+", "error", err)
+	}
+
 	// Adapter registry. Each adapter knows its protocol's quirks and
 	// translates them into engine calls; the engine itself knows
 	// nothing about Z2M, Tasmota, Shelly, etc. To add a new source,
