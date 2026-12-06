@@ -623,7 +623,8 @@ components:
             washhouse's verdict on the whole system, by precedence: drawing
             (the meter's draw), heating (any cylinder judged heating),
             cold (every cylinder near the boiler room), cooling, else
-            unknown (about 5 minutes after washhouse starts or reloads).
+            unknown (a cylinder blind or not yet judged, as for about 5
+            minutes after washhouse starts or reloads).
             Relayed, never derived by statehouse, and not device activity.
             Null from a washhouse older than wire v0.3.0.
         state_since:

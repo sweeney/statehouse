@@ -87,15 +87,21 @@ func TestSystemDevice(t *testing.T) {
 		t.Errorf("timestamp %v, want the State's %v", rs[0].Timestamp, want)
 	}
 
-	// The same figures again, under the heartbeat: not written.
+	// The same figures again, under the heartbeat: not written. The
+	// golden's draw keeps the system drawing since its first litre (t0),
+	// so the system state is unchanged too.
+	gs, err := wire.DecodeState(golden(t, "state-draw.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	r.f.set(at(time.Hour + 30*time.Second))
-	r.state(stateMsg(t, at(8*time.Minute), nil), false) // active_draw changes nothing here
+	r.state(stateMsg(t, at(8*time.Minute), gs.ActiveDraw), false)
 	if n := len(r.readings(systemPrimary)); n != 1 {
 		t.Errorf("readings = %d after an unchanged State, want 1", n)
 	}
 	// The heartbeat.
 	r.f.set(at(time.Hour + systemHeartbeat + time.Minute))
-	r.state(stateMsg(t, at(9*time.Minute), nil), false)
+	r.state(stateMsg(t, at(9*time.Minute), gs.ActiveDraw), false)
 	if n := len(r.readings(systemPrimary)); n != 2 {
 		t.Errorf("readings = %d past the heartbeat, want 2", n)
 	}

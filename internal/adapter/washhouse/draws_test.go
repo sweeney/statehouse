@@ -198,10 +198,15 @@ func stateMsg(t *testing.T, ts time.Time, ad *wire.ActiveDraw) []byte {
 	s.Timestamp = wt(ts)
 	s.Meter.Timestamp = &wire.Time{Time: ts}
 	s.ActiveDraw = ad
-	if s.StateSince != nil && s.StateSince.After(ts) {
-		// v0.3.0 refuses a state_since after the State; the draw tests
-		// move the timestamp freely and don't look at the system state.
-		s.StateSince = &wire.Time{Time: ts}
+	// The system state as washhouse would give it (WIRE.md, System
+	// state): drawing exactly while active_draw is set, dated at its first
+	// litre; else cooling. state_since is never after the State.
+	s.State, s.StateSince = wire.SystemCooling, &wire.Time{Time: ts}
+	if ad != nil {
+		s.State = wire.SystemDrawing
+		if ad.StartedAt.Before(ts) {
+			s.StateSince = &wire.Time{Time: ad.StartedAt.Time}
+		}
 	}
 	b, err := wire.EncodeState(s)
 	if err != nil {
