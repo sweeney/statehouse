@@ -111,6 +111,16 @@ func IsPassiveSensor(class string) bool {
 		class == ClassHotWaterSystem || class == ClassHotWaterCylinder
 }
 
+// IsQuietSensor reports whether class is a measurement-only sensor that
+// reports on change and can go hours between reports, and carries no
+// power: environment sensors, fire alarms and appliance probes. After a
+// restart statehouse restores their last reading from its own retained
+// message, and doesn't publish one with no reading over that message
+// (#111).
+func IsQuietSensor(class string) bool {
+	return class == ClassEnvironmentalSensor || class == ClassFireAlarm || class == ClassApplianceProbe
+}
+
 // IsBinaryState reports whether class drives activity off Reading.State
 // (ON/OFF) rather than power.
 func IsBinaryState(class string) bool {

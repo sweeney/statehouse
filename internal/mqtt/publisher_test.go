@@ -424,9 +424,12 @@ func contains(b []byte, sub string) bool {
 func TestPublisher_PublishSnapshotRefreshesAllDeviceTopics(t *testing.T) {
 	store := state.NewStore()
 	rt := device.NewRuntime(device.Profile{Class: device.ClassEnvironmentalSensor}, 30*time.Minute)
+	// It has a reading: a quiet sensor with none isn't published at all,
+	// so a restart's empty message can't replace its retained one (#111).
 	store.Upsert("climate_weatherstation", model.Device{
-		ID:    "climate_weatherstation",
-		Class: device.ClassEnvironmentalSensor,
+		ID:     "climate_weatherstation",
+		Class:  device.ClassEnvironmentalSensor,
+		Latest: model.Latest{LastSeen: time.Now()},
 		Identity: model.DeviceIdentity{
 			Scheme:  "climate",
 			Primary: "home",
@@ -482,5 +485,32 @@ func TestPublisher_RecordedTopicShapeMatchesContract(t *testing.T) {
 		if !seen[want] {
 			t.Errorf("missing publish on %q; saw %v", want, seen)
 		}
+	}
+}
+
+// washhouse's review of #113: a quiet sensor with no reading since the
+// start is never published, so its old retained message survives until
+// the seed restores it, even when the seed comes late (a broker outage at
+// start puts every subscription after the publisher). Other classes are
+// published as before.
+func TestPublisher_QuietSensorWithNoReadingIsNotPublished(t *testing.T) {
+	pub, client, store := newPublisherTest(t)
+	store.Upsert("office_climate", model.Device{ID: "office_climate", Class: device.ClassEnvironmentalSensor},
+		device.NewRuntime(device.Profile{Class: device.ClassEnvironmentalSensor}, 30*time.Minute))
+	pub.PublishSnapshot()
+	pub.OnDerivedEvent(model.DerivedEvent{Type: model.EvtDeviceDiscovered, DeviceID: "office_climate", Timestamp: time.Now()})
+	if got := client.PublishedOn("house/state/devices/office_climate"); len(got) != 0 {
+		t.Fatalf("a quiet sensor with no reading was published %d times", len(got))
+	}
+	if got := client.PublishedOn("house/state/devices/kitchen_dishwasher"); len(got) == 0 {
+		t.Error("a power device with no reading was not published (unchanged behaviour)")
+	}
+	// A quiet sensor that has a reading is published as before.
+	store.Upsert("hall_climate", model.Device{ID: "hall_climate", Class: device.ClassEnvironmentalSensor,
+		Latest: model.Latest{LastSeen: time.Now()}},
+		device.NewRuntime(device.Profile{Class: device.ClassEnvironmentalSensor}, 30*time.Minute))
+	pub.PublishSnapshot()
+	if got := client.PublishedOn("house/state/devices/hall_climate"); len(got) != 1 {
+		t.Errorf("a quiet sensor with a reading was published %d times, want 1", len(got))
 	}
 }

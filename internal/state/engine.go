@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"reflect"
 	"sync"
 	"time"
 
@@ -35,6 +36,11 @@ type CanonicalSink interface {
 // state machines, derives whole-house state, and emits derived
 // events to all registered sinks.
 type Engine struct {
+	// pending holds restored readings for devices not discovered yet
+	// (RestoreLatest), applied when they are.
+	pendingMu sync.Mutex
+	pending   map[string]model.Latest
+
 	cfgMu    sync.RWMutex
 	cfg      config.Config
 	resolver *device.Resolver
@@ -152,7 +158,17 @@ func (e *Engine) EnsureDiscovered(identity model.DeviceIdentity, sourceTopic str
 	}
 	if _, exists := e.store.Get(id); !exists {
 		rt := device.NewRuntime(prof, snap.cfg.Energy.MaxIntegrationGap)
+		// Upsert and take any pending seed under pendingMu, as RestoreLatest
+		// checks for the device and stores its seed under it: whichever runs
+		// first, the seed is never lost.
+		e.pendingMu.Lock()
 		e.store.Upsert(id, dev, rt)
+		seed, seeded := e.pending[id]
+		delete(e.pending, id)
+		e.pendingMu.Unlock()
+		if seeded {
+			e.restoreInto(id, seed)
+		}
 		e.emitDerived(model.DerivedEvent{
 			ID:          newEventID(),
 			Timestamp:   e.clock.Now(),
@@ -260,6 +276,12 @@ func (e *Engine) IngestReading(identity model.DeviceIdentity, sourceTopic string
 			ent.Runtime.SeedCounter(*reading.EnergyKWh)
 		}
 		outcome = ent.Runtime.OnReading(reading.Timestamp, reading)
+		// A Latest restored from before a restart is a placeholder: the
+		// first real reading replaces it whole, so a field it lacks isn't
+		// shown as fresh (#111).
+		if ent.restored && !reading.UndatedReplay {
+			ent.Device.Latest, ent.restored = model.Latest{}, false
+		}
 		// Push latest measurements onto the public record.
 		l := &ent.Device.Latest
 		// LastSeen only moves forward: an out-of-order or old dated reading
@@ -1069,3 +1091,75 @@ func newEventID() string {
 	}
 	return "evt_" + hex.EncodeToString(b[:])
 }
+
+// RestoreLatest seeds a device's last reading from before a restart (#111):
+// statehouse's own retained house/state/devices/<id> message, read back at
+// start. Otherwise a device known before its first reading (configured, or
+// from the z2m bridge list) is republished with an empty latest over that
+// message, and a report-on-change sensor can stay empty for hours.
+//
+// It sets Latest only: no canonical or derived events, no activity or
+// availability change, and LastSeen stays the reading's own, so staleness
+// is truthful. It applies only to a device the store has, with no reading
+// yet, of a quiet-sensor class (device.IsQuietSensor). It reports whether it did.
+//
+// For a device not discovered yet, the reading is kept and applied when it
+// is (the seed's retained messages can arrive before the zigbee bridge
+// list); it then reports false.
+func (e *Engine) RestoreLatest(id string, l model.Latest) bool {
+	if l.LastSeen.IsZero() {
+		return false
+	}
+	e.pendingMu.Lock()
+	if _, ok := e.store.Get(id); !ok {
+		// Kept until discovery. A seed for a device never discovered (one
+		// removed from config) stays for the process's life: bounded by
+		// the retained device topics.
+		if e.pending == nil {
+			e.pending = map[string]model.Latest{}
+		}
+		e.pending[id] = l
+		e.pendingMu.Unlock()
+		return false
+	}
+	e.pendingMu.Unlock()
+	return e.restoreInto(id, l)
+}
+
+// restoreInto applies a seed to a device with no dated reading. z2m's own
+// retained replay (UndatedReplay: values, no LastSeen) can already be in
+// Latest, handled first on another goroutine: its values are kept over the
+// seed's, and only the seed's LastSeen is taken, as when the seed comes
+// first and the replay merges into it.
+func (e *Engine) restoreInto(id string, l model.Latest) bool {
+	restored := false
+	e.store.withEntry(id, func(ent *deviceEntry) {
+		if !device.IsQuietSensor(ent.Device.Class) || !ent.Device.Latest.LastSeen.IsZero() {
+			return
+		}
+		merged := l
+		overlaySet(&merged, ent.Device.Latest)
+		merged.LastSeen = l.LastSeen
+		ent.Device.Latest, ent.restored = merged, true
+		restored = true
+	})
+	return restored
+}
+
+// overlaySet copies every non-nil pointer field of src over dst.
+func overlaySet(dst *model.Latest, src model.Latest) {
+	dv, sv := reflect.ValueOf(dst).Elem(), reflect.ValueOf(src)
+	for i := range sv.NumField() {
+		if f := sv.Field(i); f.Kind() == reflect.Pointer && !f.IsNil() {
+			dv.Field(i).Set(f)
+		}
+	}
+}
+
+// Only device.IsQuietSensor classes are restored. Not a class carrying
+// power: a stale power figure would count in the house electricity sums
+// until the device next reports (within seconds for a plug, the meter or
+// a UPS anyway). Not the hot water devices: they come back from
+// washhouse's own retained messages at once. A fire alarm's placeholder
+// can carry smoke from before the restart; nothing in the house state
+// reads Latest.Smoke, so it is display only, with a truthful last_seen.

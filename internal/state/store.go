@@ -43,6 +43,10 @@ type deviceEntry struct {
 	// device alone: the adapter's offline says more than silence does.
 	reportedOffline bool
 
+	// restored marks a Latest seeded from before a restart (#111): a
+	// placeholder that the first real reading replaces whole.
+	restored bool
+
 	// explicitAvailability is set once an adapter has reported availability
 	// for this device through SetAvailability. Such a device is exempt from
 	// the silence rule: its own signal is trusted over silence (#93).
