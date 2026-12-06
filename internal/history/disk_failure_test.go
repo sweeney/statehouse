@@ -1,0 +1,245 @@
+package history
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// #118: disk failures in the recent log, designed with washhouse.
+
+var errInjected = errors.New("injected")
+
+func restoreSeams(t *testing.T) {
+	t.Helper()
+	w, tr, st, rn := writeFile, truncateFile, statFile, renameFile
+	t.Cleanup(func() { writeFile, truncateFile, statFile, renameFile = w, tr, st, rn })
+}
+
+func appendNames(t *testing.T, l *Log, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		_ = l.Append("x", payload{TS: time.Now().UTC(), Name: n})
+	}
+}
+
+// reopenNames restarts the log and returns the names it warms, oldest first.
+func reopenNames(t *testing.T, path string, limit int) []string {
+	t.Helper()
+	l, err := Open(path, 72, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var out []string
+	for _, e := range l.Recent(limit) {
+		var p payload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			out = append([]string{p.Name}, out...)
+		}
+	}
+	return out
+}
+
+// Path 1: after a compaction the temp file's handle, renamed into place, is
+// the live log; there is no reopen to fail and no unlinked inode.
+func TestCompactionKeepsTheTempHandleAsTheLog(t *testing.T) {
+	const n = 4
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Open(path, 72, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	before := inode(t, path)
+	for i := range 2 * n {
+		appendNames(t, l, fmt.Sprint(i))
+	}
+	if inode(t, path) == before {
+		t.Fatal("no compaction happened: the test doesn't reach its case")
+	}
+	hi, err := l.file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(hi, pi) {
+		t.Error("after a compaction the log's handle isn't the file at its path")
+	}
+	appendNames(t, l, "after")
+	l.Close()
+	if got := reopenNames(t, path, 2*n); got[len(got)-1] != "after" {
+		t.Errorf("after a restart the newest is %q, want after", got[len(got)-1])
+	}
+}
+
+// Path 1: a compaction that fails before its rename leaves the old file the
+// live log: later appends land in it, survive a restart, and the temp file
+// is removed.
+func TestAFailedRenameKeepsAppendingToTheLiveFile(t *testing.T) {
+	restoreSeams(t)
+	const n = 4
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Open(path, 72, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renameFile = func(string, string) error { return errInjected }
+	for i := range 2 * n {
+		appendNames(t, l, fmt.Sprint(i))
+	}
+	appendNames(t, l, "after")
+	l.Close()
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Errorf("temp file left behind: %v", err)
+	}
+	if got := reopenNames(t, path, 4*n); got[len(got)-1] != "after" {
+		t.Errorf("after a restart the newest is %q, want after", got[len(got)-1])
+	}
+}
+
+// Path 2: a write that fails part-way is truncated back, so the next event
+// isn't written onto the fragment and survives a restart.
+func TestAShortWriteLeavesNoFragment(t *testing.T) {
+	restoreSeams(t)
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Open(path, 72, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendNames(t, l, "one")
+	writeFile = func(f *os.File, b []byte) (int, error) {
+		n, _ := f.Write(b[:len(b)/2])
+		return n, errInjected
+	}
+	appendNames(t, l, "failed")
+	writeFile = osWrite
+	appendNames(t, l, "two")
+	l.Close()
+	if got := reopenNames(t, path, 16); fmt.Sprint(got) != fmt.Sprint([]string{"one", "two"}) {
+		t.Errorf("after a restart %q, want [one two]", got)
+	}
+}
+
+// Path 2: if the truncate fails too, the next line starts with a newline,
+// so the fragment is its own line, skipped at warm-up, and the next event
+// survives.
+func TestAShortWriteWithAFailedTruncateStartsTheNextLineFresh(t *testing.T) {
+	restoreSeams(t)
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Open(path, 72, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendNames(t, l, "one")
+	writeFile = func(f *os.File, b []byte) (int, error) {
+		n, _ := f.Write(b[:len(b)/2])
+		return n, errInjected
+	}
+	truncateFile = func(*os.File, int64) error { return errInjected }
+	appendNames(t, l, "failed")
+	writeFile = osWrite
+	appendNames(t, l, "two")
+	l.Close()
+	if got := reopenNames(t, path, 16); fmt.Sprint(got) != fmt.Sprint([]string{"one", "two"}) {
+		t.Errorf("after a restart %q, want [one two]", got)
+	}
+}
+
+// Path 2: a write that wrote nothing leaves nothing to clean up: no
+// truncate, and no blank line before the next event.
+func TestAFailedWriteOfNothingLeavesNoBlankLine(t *testing.T) {
+	restoreSeams(t)
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Open(path, 72, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendNames(t, l, "one")
+	truncates := 0
+	truncateFile = func(f *os.File, s int64) error { truncates++; return f.Truncate(s) }
+	writeFile = func(*os.File, []byte) (int, error) { return 0, errInjected }
+	appendNames(t, l, "failed")
+	writeFile = osWrite
+	appendNames(t, l, "two")
+	l.Close()
+	b, _ := os.ReadFile(path)
+	if bytes.Contains(b, []byte("\n\n")) || bytes.HasPrefix(b, []byte("\n")) {
+		t.Errorf("a blank line in the file: %q", b)
+	}
+	if truncates != 0 {
+		t.Errorf("%d truncates for a write of nothing, want 0", truncates)
+	}
+}
+
+// Path 2, washhouse's guard: if Open couldn't learn the file's size, a
+// failed write must not truncate to a wrong size (0 would wipe the log).
+func TestAnUnknownSizeNeverTruncates(t *testing.T) {
+	restoreSeams(t)
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Open(path, 72, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendNames(t, l, "one", "two")
+	l.Close()
+	statFile = func(*os.File) (os.FileInfo, error) { return nil, errInjected }
+	l, err = Open(path, 72, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statFile = osStat
+	writeFile = func(f *os.File, b []byte) (int, error) {
+		n, _ := f.Write(b[:len(b)/2])
+		return n, errInjected
+	}
+	appendNames(t, l, "failed")
+	writeFile = osWrite
+	appendNames(t, l, "three")
+	l.Close()
+	if got := reopenNames(t, path, 16); fmt.Sprint(got) != fmt.Sprint([]string{"one", "two", "three"}) {
+		t.Errorf("after a restart %q, want [one two three]", got)
+	}
+}
+
+// No thrash on a failing disk (#108's lesson): at most one truncate per
+// failed write, none per good one, and no compaction per append.
+func TestAFailingDiskDoesNotThrash(t *testing.T) {
+	restoreSeams(t)
+	const n = 8
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Open(path, 72, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	truncates, renames := 0, 0
+	truncateFile = func(f *os.File, s int64) error { truncates++; return f.Truncate(s) }
+	renameFile = func(a, b string) error { renames++; return os.Rename(a, b) }
+	appendNames(t, l, "good1", "good2")
+	if truncates != 0 {
+		t.Fatalf("%d truncates for good writes, want 0", truncates)
+	}
+	writeFile = func(f *os.File, b []byte) (int, error) {
+		w, _ := f.Write(b[:1])
+		return w, errInjected
+	}
+	const failing = 5 * n
+	for i := range failing {
+		appendNames(t, l, fmt.Sprint(i))
+	}
+	if truncates > failing {
+		t.Errorf("%d truncates for %d failed writes", truncates, failing)
+	}
+	if renames > failing/n+1 {
+		t.Errorf("%d compactions over %d failing appends: per-append rewriting", renames, failing)
+	}
+}

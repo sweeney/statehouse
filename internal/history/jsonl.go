@@ -45,10 +45,14 @@ type Log struct {
 	retention time.Duration
 
 	bytesWritten int64
-	fileLines    int        // lines in the file now
-	compactAt    int        // rewrite once fileLines reaches this
-	memory       *list.List // most-recent-last
-	memoryLimit  int
+	fileLines    int // lines in the file now
+	compactAt    int // rewrite once fileLines reaches this
+	// sizeKnown: bytesWritten is the file's real size, so a failed write
+	// can be truncated back to it. needsNewline: a fragment is at the end
+	// of the file, so the next line must start with a newline (#118).
+	sizeKnown, needsNewline bool
+	memory                  *list.List // most-recent-last
+	memoryLimit             int
 
 	file *os.File
 
@@ -81,8 +85,8 @@ func Open(path string, retentionHours, memoryLimit int) (*Log, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open log file: %w", err)
 	}
-	if stat, err := f.Stat(); err == nil {
-		l.bytesWritten = stat.Size()
+	if stat, err := statFile(f); err == nil {
+		l.bytesWritten, l.sizeKnown = stat.Size(), true
 	}
 	l.file = f
 	if err := l.warmFromDisk(); err != nil {
@@ -191,15 +195,40 @@ func (l *Log) Rotate() error {
 	return l.compactLocked()
 }
 
+// writeLine appends line and its newline. A write that fails part-way
+// (a full disk) would leave a fragment that the next line is written onto,
+// losing both at warm-up (#118). So the fragment is truncated away, which
+// is only safe while bytesWritten is the file's real size (sizeKnown);
+// failing that, the next line starts with a newline, making the fragment a
+// line of its own that warm-up skips. (A fragment that is a whole line bar
+// its newline then parses as a real event, which is also in memory:
+// harmless.) A write of nothing leaves nothing to clean up. None of this
+// costs anything per append, so a failing disk can't bring back #108.
 func (l *Log) writeLine(line []byte) error {
 	if l.file == nil {
 		return nil
 	}
-	buf := make([]byte, 0, len(line)+1)
+	buf := make([]byte, 0, len(line)+2)
+	if l.needsNewline {
+		buf = append(buf, '\n')
+	}
 	buf = append(append(buf, line...), '\n')
-	if _, err := l.file.Write(buf); err != nil {
+	n, err := writeFile(l.file, buf)
+	if err != nil {
+		if n > 0 {
+			if l.sizeKnown && truncateFile(l.file, l.bytesWritten) == nil {
+				// The fragment is gone; the next line starts cleanly.
+			} else {
+				l.bytesWritten += int64(n)
+				l.needsNewline = true
+			}
+		}
 		return err
 	}
+	if l.needsNewline {
+		l.fileLines++ // the fragment is now a line of its own
+	}
+	l.needsNewline = false
 	l.bytesWritten += int64(len(buf))
 	l.fileLines++
 	return nil
@@ -227,8 +256,19 @@ func (l *Log) compactLocked() error {
 	}
 	l.dropExpiredLocked()
 	tmpPath := l.path + ".tmp"
-	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	// The temp file is opened as a log (read-write, append), and after the
+	// rename its handle is kept as l.file: a descriptor follows its inode
+	// through a rename, so there is no reopen to fail and no unlinked file
+	// to write into (#118, washhouse's design). Anything that fails before
+	// the rename removes the temp file and leaves the old file the live
+	// log, so appending to it stays correct.
+	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
+		return err
+	}
+	fail := func(err error) error {
+		tmp.Close()
+		os.Remove(tmpPath)
 		return err
 	}
 	w := bufio.NewWriter(tmp)
@@ -237,30 +277,23 @@ func (l *Log) compactLocked() error {
 	for e := l.memory.Front(); e != nil; e = e.Next() {
 		line, err := json.Marshal(e.Value.(Entry))
 		if err != nil {
-			tmp.Close()
-			return err
+			return fail(err)
 		}
 		line = append(line, '\n')
 		if _, err := w.Write(line); err != nil {
-			tmp.Close()
-			return err
+			return fail(err)
 		}
 		written += int64(len(line))
 		n++
 	}
 	if err := w.Flush(); err != nil {
-		tmp.Close()
-		return err
+		return fail(err)
 	}
 	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
+		return fail(err)
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, l.path); err != nil {
-		return err
+	if err := renameFile(tmpPath, l.path); err != nil {
+		return fail(err)
 	}
 	// Make the rename durable too: on ext4 it can otherwise reach the disk
 	// before or without the directory entry. Best effort.
@@ -268,15 +301,10 @@ func (l *Log) compactLocked() error {
 		_ = d.Sync()
 		d.Close()
 	}
-	// Open the new file before letting go of the old handle, so a failure
-	// here leaves the log writing somewhere rather than nowhere.
-	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("reopen after compaction: %w", err)
-	}
 	old := l.file
-	l.file = f
+	l.file = tmp
 	l.bytesWritten, l.fileLines, l.compactAt = written, n, 2*l.memoryLimit
+	l.sizeKnown, l.needsNewline = true, false
 	// The compaction has succeeded: closing the replaced file's handle can
 	// only fail harmlessly, and isn't a failed append.
 	_ = old.Close()
@@ -411,3 +439,14 @@ func timestampOf(payload any, raw []byte) (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
+
+// Seams for the disk-failure tests (#118); production uses the os calls.
+var (
+	writeFile    = osWrite
+	truncateFile = func(f *os.File, size int64) error { return f.Truncate(size) }
+	statFile     = osStat
+	renameFile   = os.Rename
+)
+
+func osWrite(f *os.File, b []byte) (int, error) { return f.Write(b) }
+func osStat(f *os.File) (os.FileInfo, error)    { return f.Stat() }
