@@ -110,6 +110,16 @@ before="$(cat "$d/config.yaml")"
 if printf 'n\nn\n' | run "$d" >"$d/out" 2>&1; then ok "exits 0"; else bad "exits 0"; fi
 expect "config untouched" same "$before" "$d/config.yaml"
 
+echo "sudo that fails is reported as sudo, not as a missing config"
+d="$root/nosudo"
+fixture "$d" 10
+fake="$root/fake-sudo"
+printf '#!/bin/sh\nexit 1\n' >"$fake"
+chmod +x "$fake"
+if CONFIG="$d/config.yaml" SUDO="$fake" "$script" --check >"$d/out" 2>&1; then bad "exits non-zero"; else ok "exits non-zero"; fi
+expect "says sudo failed" has 'sudo failed' "$d/out"
+if has 'config not found' "$d/out"; then bad "no misleading config error"; else ok "no misleading config error"; fi
+
 echo "a missing config is an error"
 if CONFIG="$root/nope.yaml" SUDO="" "$script" --check >/dev/null 2>&1; then bad "exited 0"; else ok "exits non-zero"; fi
 

@@ -57,6 +57,11 @@ confirm() {
 }
 
 # --- preconditions ----------------------------------------------------------
+# sudo first: without it every check below fails, and would be misreported
+# (a missing config, say). It needs a terminal to ask for a password.
+if [[ -n "$SUDO" ]] && ! $SUDO -v; then
+	die "sudo failed. Run this in a terminal (ssh -t ...), not through a non-interactive shell, so sudo can ask for the password."
+fi
 $SUDO test -f "$CONFIG" || die "config not found: $CONFIG"
 
 # The recent_log block: from `recent_log:` to the next top-level key.
