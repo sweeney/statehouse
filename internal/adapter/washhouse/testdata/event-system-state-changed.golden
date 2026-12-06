@@ -1,0 +1,1 @@
+{"schema":"net.swee.washhouse.event.v1","event":"system_state_changed","timestamp":"2001-01-03T04:12:30.000Z","system":{"state":"cold","prev":"cooling","state_since":"2001-01-03T04:12:30.000Z"}}

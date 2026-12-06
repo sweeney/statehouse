@@ -589,7 +589,7 @@ components:
         The hot water system as a whole (class hot_water_system), relayed
         from washhouse and never judged by statehouse. A snapshot: each
         reading replaces it whole, so null means unknown now, never 0.
-      required: [stored_kwh, usable_l40, usable_l40_low, low_hot_water, partial, continuous_flow]
+      required: [stored_kwh, usable_l40, usable_l40_low, low_hot_water, partial, state, state_since, continuous_flow]
       properties:
         stored_kwh:
           type: number
@@ -615,6 +615,26 @@ components:
             - $ref: "#/components/schemas/HotWaterPartial"
           nullable: true
           description: The known cylinders' totals while one or more are blind; lower bounds, never folded into the totals.
+        state:
+          type: string
+          enum: [drawing, heating, cold, cooling, unknown]
+          nullable: true
+          description: >-
+            washhouse's verdict on the whole system, by precedence: drawing
+            (the meter's draw), heating (any cylinder judged heating),
+            cold (every cylinder near the boiler room), cooling, else
+            unknown (a cylinder blind or not yet judged, as for about 5
+            minutes after washhouse starts or reloads).
+            Relayed, never derived by statehouse, and not device activity.
+            Null from a washhouse older than wire v0.3.0.
+        state_since:
+          type: string
+          format: date-time
+          nullable: true
+          description: >-
+            When state last changed, in washhouse's event time; a change to
+            drawing is dated at the draw's first litre. Null until washhouse
+            first judges a change after it starts or reloads.
         continuous_flow:
           allOf:
             - $ref: "#/components/schemas/ContinuousFlow"

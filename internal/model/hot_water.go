@@ -25,6 +25,18 @@ type HotWaterSystem struct {
 	// Partial is the known cylinders' totals while one or more are blind:
 	// lower bounds, never folded into the totals above. Null otherwise.
 	Partial *HotWaterPartial `json:"partial"`
+	// State is washhouse's verdict on the whole system, a closed vocabulary
+	// by precedence: "drawing" (the meter's draw), "heating", "cold",
+	// "cooling" or "unknown" (washhouse WIRE.md, System state). Null from a
+	// washhouse older than wire v0.3.0, which gives none. Relayed, never
+	// derived here, and never device activity: hot_water_system counts as
+	// an active device, so it would count draws twice (they are already a
+	// signal) and count timer reheats as occupancy.
+	State *string `json:"state"`
+	// StateSince is when State last changed, in washhouse's event time; a
+	// change to drawing is dated at the draw's first litre. Null until
+	// washhouse first judges a change after it starts or reloads.
+	StateSince *time.Time `json:"state_since"`
 	// ContinuousFlow is creep through the meter (a dribbling tap, the loop
 	// circulating) while it lasts; null otherwise. Never occupancy.
 	ContinuousFlow *ContinuousFlow `json:"continuous_flow"`
@@ -95,6 +107,7 @@ func (s *HotWaterSystem) Clone() *HotWaterSystem {
 		p.Missing = slices.Clone(s.Partial.Missing)
 		c.Partial = &p
 	}
+	c.State, c.StateSince = clonePtr(s.State), clonePtr(s.StateSince)
 	c.ContinuousFlow = clonePtr(s.ContinuousFlow)
 	return &c
 }
