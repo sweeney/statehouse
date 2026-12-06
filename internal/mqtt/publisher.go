@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sweeney/statehouse/internal/device"
 	"github.com/sweeney/statehouse/internal/model"
 	"github.com/sweeney/statehouse/internal/state"
 )
@@ -136,7 +137,7 @@ func (p *Publisher) OnDerivedEvent(ev model.DerivedEvent) {
 	now := time.Now()
 	p.publishJSON(p.Prefix+"/events/derived", false, ev)
 	if ev.DeviceID != "" {
-		if d, ok := p.Store.Get(ev.DeviceID); ok {
+		if d, ok := p.Store.Get(ev.DeviceID); ok && publishable(d) {
 			p.publishJSON(p.Prefix+"/state/devices/"+ev.DeviceID, true, p.devicePayload(d, now))
 		}
 	}
@@ -164,8 +165,19 @@ func (p *Publisher) PublishSnapshot() {
 	p.publishJSON(p.Prefix+"/state/snapshot", true, p.snapshotPayload(p.Store.Snapshot(), now))
 	p.publishJSON(p.Prefix+"/state/house", true, p.housePayload(p.Store.House(), now))
 	for id, d := range p.Store.Devices() {
-		p.publishJSON(p.Prefix+"/state/devices/"+id, true, p.devicePayload(d, now))
+		if publishable(d) {
+			p.publishJSON(p.Prefix+"/state/devices/"+id, true, p.devicePayload(d, now))
+		}
 	}
+}
+
+// publishable: a quiet sensor with no reading since the start is not
+// published, so the retained message from before a restart survives until
+// the seed restores it, or the sensor reports (#111). The seed can come
+// after the publisher has started: a broker down at statehouse's start puts
+// every subscription in the later resubscribe.
+func publishable(d model.Device) bool {
+	return !device.IsQuietSensor(d.Class) || !d.Latest.LastSeen.IsZero()
 }
 
 func (p *Publisher) snapshotPayload(snap model.Snapshot, now time.Time) any {

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"reflect"
 	"sync"
 	"time"
 
@@ -157,8 +158,17 @@ func (e *Engine) EnsureDiscovered(identity model.DeviceIdentity, sourceTopic str
 	}
 	if _, exists := e.store.Get(id); !exists {
 		rt := device.NewRuntime(prof, snap.cfg.Energy.MaxIntegrationGap)
+		// Upsert and take any pending seed under pendingMu, as RestoreLatest
+		// checks for the device and stores its seed under it: whichever runs
+		// first, the seed is never lost.
+		e.pendingMu.Lock()
 		e.store.Upsert(id, dev, rt)
-		e.applyPending(id)
+		seed, seeded := e.pending[id]
+		delete(e.pending, id)
+		e.pendingMu.Unlock()
+		if seeded {
+			e.restoreInto(id, seed)
+		}
 		e.emitDerived(model.DerivedEvent{
 			ID:          newEventID(),
 			Timestamp:   e.clock.Now(),
@@ -1091,7 +1101,7 @@ func newEventID() string {
 // It sets Latest only: no canonical or derived events, no activity or
 // availability change, and LastSeen stays the reading's own, so staleness
 // is truthful. It applies only to a device the store has, with no reading
-// yet, of a quiet-sensor class (restorableClass). It reports whether it did.
+// yet, of a quiet-sensor class (device.IsQuietSensor). It reports whether it did.
 //
 // For a device not discovered yet, the reading is kept and applied when it
 // is (the seed's retained messages can arrive before the zigbee bridge
@@ -1100,8 +1110,11 @@ func (e *Engine) RestoreLatest(id string, l model.Latest) bool {
 	if l.LastSeen.IsZero() {
 		return false
 	}
+	e.pendingMu.Lock()
 	if _, ok := e.store.Get(id); !ok {
-		e.pendingMu.Lock()
+		// Kept until discovery. A seed for a device never discovered (one
+		// removed from config) stays for the process's life: bounded by
+		// the retained device topics.
 		if e.pending == nil {
 			e.pending = map[string]model.Latest{}
 		}
@@ -1109,41 +1122,44 @@ func (e *Engine) RestoreLatest(id string, l model.Latest) bool {
 		e.pendingMu.Unlock()
 		return false
 	}
+	e.pendingMu.Unlock()
 	return e.restoreInto(id, l)
 }
 
-// applyPending restores a reading kept for id before it was discovered.
-func (e *Engine) applyPending(id string) {
-	e.pendingMu.Lock()
-	l, ok := e.pending[id]
-	delete(e.pending, id)
-	e.pendingMu.Unlock()
-	if ok {
-		e.restoreInto(id, l)
-	}
-}
-
+// restoreInto applies a seed to a device with no dated reading. z2m's own
+// retained replay (UndatedReplay: values, no LastSeen) can already be in
+// Latest, handled first on another goroutine: its values are kept over the
+// seed's, and only the seed's LastSeen is taken, as when the seed comes
+// first and the replay merges into it.
 func (e *Engine) restoreInto(id string, l model.Latest) bool {
 	restored := false
 	e.store.withEntry(id, func(ent *deviceEntry) {
-		if !restorableClass(ent.Device.Class) || !ent.Device.Latest.LastSeen.IsZero() {
+		if !device.IsQuietSensor(ent.Device.Class) || !ent.Device.Latest.LastSeen.IsZero() {
 			return
 		}
-		ent.Device.Latest, ent.restored = l, true
+		merged := l
+		overlaySet(&merged, ent.Device.Latest)
+		merged.LastSeen = l.LastSeen
+		ent.Device.Latest, ent.restored = merged, true
 		restored = true
 	})
 	return restored
 }
 
-// restorableClass: the quiet sensors, which can go hours between reports.
-// Not a class carrying power: a stale power figure would count in the
-// house electricity sums until the device next reports (within seconds
-// for a plug, the meter or a UPS anyway). Not the hot water devices: they
-// come back from washhouse's own retained messages at once.
-func restorableClass(class string) bool {
-	switch class {
-	case device.ClassEnvironmentalSensor, device.ClassFireAlarm, device.ClassApplianceProbe:
-		return true
+// overlaySet copies every non-nil pointer field of src over dst.
+func overlaySet(dst *model.Latest, src model.Latest) {
+	dv, sv := reflect.ValueOf(dst).Elem(), reflect.ValueOf(src)
+	for i := range sv.NumField() {
+		if f := sv.Field(i); f.Kind() == reflect.Pointer && !f.IsNil() {
+			dv.Field(i).Set(f)
+		}
 	}
-	return false
 }
+
+// Only device.IsQuietSensor classes are restored. Not a class carrying
+// power: a stale power figure would count in the house electricity sums
+// until the device next reports (within seconds for a plug, the meter or
+// a UPS anyway). Not the hot water devices: they come back from
+// washhouse's own retained messages at once. A fire alarm's placeholder
+// can carry smoke from before the restart; nothing in the house state
+// reads Latest.Smoke, so it is display only, with a truthful last_seen.

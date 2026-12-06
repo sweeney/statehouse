@@ -1,6 +1,7 @@
 package state
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -133,5 +134,72 @@ func TestFirstRealReadingReplacesARestoredLatest(t *testing.T) {
 	}
 	if d.Latest.TemperatureC == nil || *d.Latest.TemperatureC != 21.0 || !d.Latest.LastSeen.Equal(now) {
 		t.Errorf("latest = %+v, want the real reading", d.Latest)
+	}
+}
+
+// tanktemp's review of #113: z2m's own retained replay (UndatedReplay:
+// values, no LastSeen) can be handled before the seed, since paho runs
+// each handler on its own goroutine. The seed must not overwrite those
+// values with older ones; it takes only its last_seen, which matches the
+// other order (seed first, replay merged into the placeholder).
+func TestRestoreAfterAnUndatedReplayKeepsTheReplayedValues(t *testing.T) {
+	e, store, _, clock := mkRestoreEngine(t)
+	e.IngestReading(zid("0xc1", "office_climate"), "zigbee2mqtt/office_climate",
+		model.Reading{Timestamp: clock.Now(), UndatedReplay: true, TemperatureC: ptr(21.0)})
+	seen := clock.Now().Add(-3 * time.Hour)
+	e.RestoreLatest("office_climate", model.Latest{TemperatureC: ptr(19.5), HumidityPct: ptr(48.0), LastSeen: seen})
+	d, _ := store.Get("office_climate")
+	if d.Latest.TemperatureC == nil || *d.Latest.TemperatureC != 21.0 {
+		t.Errorf("temperature %v, want the replayed 21.0 kept", d.Latest.TemperatureC)
+	}
+	if !d.Latest.LastSeen.Equal(seen) {
+		t.Errorf("last_seen %v, want the seed's %v", d.Latest.LastSeen, seen)
+	}
+	if d.Latest.HumidityPct == nil || *d.Latest.HumidityPct != 48.0 {
+		t.Errorf("humidity %v, want the seed's 48 where the replay had none", d.Latest.HumidityPct)
+	}
+}
+
+// tanktemp's review of #113: a seed and its device's discovery on
+// separate goroutines must never lose the seed, whichever goes first.
+func TestRestoreAndDiscoveryRacingNeverLoseTheSeed(t *testing.T) {
+	for round := range 200 {
+		e, store, _, clock := mkRestoreEngine(t)
+		seen := clock.Now().Add(-time.Hour)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			e.RestoreLatest("office_climate", model.Latest{TemperatureC: ptr(19.5), LastSeen: seen})
+		}()
+		go func() {
+			defer wg.Done()
+			e.EnsureDiscovered(zid("0xc1", "office_climate"), "zigbee2mqtt/bridge/devices")
+		}()
+		wg.Wait()
+		if d, _ := store.Get("office_climate"); !d.Latest.LastSeen.Equal(seen) {
+			t.Fatalf("round %d: the seed was lost (latest %+v)", round, d.Latest)
+		}
+	}
+}
+
+// tanktemp's review of #113: a restored old last_seen is now what turns
+// the silence rule on for these devices. Ticking past it must not emit
+// device events (only the house recompute's own).
+func TestTickAfterAnOldRestoreEmitsNoDeviceEvents(t *testing.T) {
+	e, _, col, clock := mkRestoreEngine(t)
+	e.EnsureDiscovered(zid("0xc1", "office_climate"), "test")
+	e.RestoreLatest("office_climate", model.Latest{TemperatureC: ptr(19.5), LastSeen: clock.Now().Add(-48 * time.Hour)})
+	col.canonical, col.derived = nil, nil
+	e.Tick()
+	clock.Advance(time.Hour)
+	e.Tick()
+	for _, ev := range col.derived {
+		if ev.DeviceID != "" {
+			t.Errorf("device event %s for %s after an old restore", ev.Type, ev.DeviceID)
+		}
+	}
+	if len(col.canonical) != 0 {
+		t.Errorf("%d canonical events from ticking a restored device", len(col.canonical))
 	}
 }
