@@ -2,7 +2,9 @@ package history
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,7 +21,10 @@ func brokenLog(t *testing.T) *Log {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.file.Close() // l.file stays set: writes now fail
+	// Closed behind the Log's back, so l.file stays set and every write
+	// fails. Its Close would now return "file already closed"; these
+	// tests never call it.
+	l.file.Close()
 	return l
 }
 
@@ -135,5 +140,46 @@ func TestAppendDatesEventsByTheirTimestamp(t *testing.T) {
 		if got := l.Recent(1)[0].Timestamp; !got.Equal(ts) {
 			t.Errorf("%T dated %v, want %v", p, got, ts)
 		}
+	}
+}
+
+// washhouse's review of #117: a typed nil event pointer must not panic in
+// timestampOf (it read v.Timestamp before checking v). Marshalling a typed
+// nil gives "null" and succeeds, so Append reaches timestampOf with it.
+func TestAppendOfATypedNilEventDoesNotPanic(t *testing.T) {
+	l, err := Open("", 72, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []any{(*model.CanonicalEvent)(nil), (*model.DerivedEvent)(nil)} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("Append(%T(nil)) panicked: %v", p, r)
+				}
+			}()
+			_ = l.Append("x", p)
+		}()
+	}
+}
+
+// washhouse's review of #117: Errors counts failures only. A compaction
+// that fails counts once; the successful appends after it don't.
+func TestErrorsCountsOnlyFailures(t *testing.T) {
+	const n = 4
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Open(path, 72, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil { // the compaction at 2n fails
+		t.Fatal(err)
+	}
+	for i := range 2*n + n - 1 { // past the failure, short of the backed-off retry
+		_ = l.Append("x", payload{TS: time.Now().UTC(), Name: fmt.Sprint(i)})
+	}
+	if got := l.Errors(); got != 1 {
+		t.Errorf("Errors() = %d, want 1 (the failed compaction only)", got)
 	}
 }

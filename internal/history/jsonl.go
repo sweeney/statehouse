@@ -103,8 +103,10 @@ func Open(path string, retentionHours, memoryLimit int) (*Log, error) {
 	return l, nil
 }
 
-// Append serialises payload as JSON and writes it to the log. A failure
-// is counted (Errors); the in-memory window is kept regardless.
+// Append serialises payload as JSON and writes it to the log. A failure is
+// counted (Errors): a write that failed, or a compaction that failed after
+// the line was written. The in-memory window keeps working either way; a
+// payload that can't be marshalled is in neither memory nor the file.
 func (l *Log) Append(kind string, payload any) (err error) {
 	defer func() {
 		if err != nil {
@@ -143,7 +145,8 @@ func (l *Log) Append(kind string, payload any) (err error) {
 	return nil
 }
 
-// Errors is how many appends have failed since Open (#115).
+// Errors is how many appends have failed since Open (#115): a write that
+// failed, or a compaction that failed after the line was written.
 func (l *Log) Errors() uint64 { return atomic.LoadUint64(&l.errors) }
 
 // Recent returns up to limit most-recent entries newest-first.
@@ -274,7 +277,10 @@ func (l *Log) compactLocked() error {
 	old := l.file
 	l.file = f
 	l.bytesWritten, l.fileLines, l.compactAt = written, n, 2*l.memoryLimit
-	return old.Close()
+	// The compaction has succeeded: closing the replaced file's handle can
+	// only fail harmlessly, and isn't a failed append.
+	_ = old.Close()
+	return nil
 }
 
 // endsInNewline reports whether the file is empty or its last byte is a
@@ -377,20 +383,25 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 
 // timestampOf finds when the event behind payload happened, so the line
 // records that rather than when it was logged. The two event types the
-// Sink sends carry it directly; anything else is read from raw, the
-// payload already marshalled once by Append, never marshalled again (#116).
+// Sink sends carry it directly (a nil pointer has none); anything else is
+// read from raw, the payload already marshalled once by Append, never
+// marshalled again (#116).
 func timestampOf(payload any, raw []byte) (time.Time, bool) {
 	switch v := payload.(type) {
 	case model.CanonicalEvent:
 		return v.Timestamp, true
 	case *model.CanonicalEvent:
-		return v.Timestamp, v != nil
+		if v == nil {
+			return time.Time{}, false
+		}
+		return v.Timestamp, true
 	case model.DerivedEvent:
 		return v.Timestamp, true
 	case *model.DerivedEvent:
-		return v.Timestamp, v != nil
-	case interface{ GetTimestamp() time.Time }:
-		return v.GetTimestamp(), true
+		if v == nil {
+			return time.Time{}, false
+		}
+		return v.Timestamp, true
 	}
 	var g struct {
 		TS time.Time `json:"ts"`

@@ -16,11 +16,11 @@ const sinkErrorEvery = 10 * time.Minute
 // state.CanonicalSink on top of a Log, so derived events and
 // canonical events both go through the bounded JSONL file.
 //
-// A failed append (a full disk, a lost mount) is counted by the Log and
-// logged at WARN: the first at once, then at most one per sinkErrorEvery
-// with how many were suppressed (#115). The in-memory window keeps
-// working either way, so without this the file would stop being kept
-// unseen. Logger may be nil.
+// A failed write or compaction (a full disk, a lost mount) is counted by
+// the Log and logged at WARN: the first at once, then at most one per
+// sinkErrorEvery with how many were suppressed (#115). The in-memory
+// window keeps working either way, so without this the file would stop
+// being kept unseen. Logger may be nil.
 type Sink struct {
 	Log    *Log
 	Logger *slog.Logger
@@ -62,6 +62,6 @@ func (s *Sink) note(err error) {
 	suppressed := s.suppressed
 	s.lastLogged, s.suppressed = now, 0
 	s.mu.Unlock()
-	s.Logger.Warn("recent log append failed; the in-memory window is kept, the file may not be",
+	s.Logger.Warn("recent log write or compaction failed; the in-memory window keeps working, the file may not be kept",
 		"error", err, "suppressed", suppressed, "total_errors", s.Log.Errors())
 }
