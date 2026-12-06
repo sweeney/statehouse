@@ -192,6 +192,16 @@ func systemSnapshot(s wire.State) *model.HotWaterSystem {
 		StoredKWh: numPtr(s.StoredKWh), UsableL40: numPtr(s.UsableL40), UsableL40Low: numPtr(s.UsableL40Low),
 		LowHotWater: clonePtr(s.LowHotWater),
 	}
+	// The system state, as washhouse judged it. "" is a washhouse older than
+	// wire v0.3.0, which gives none: null, never a state of our own.
+	if s.State != "" {
+		st := string(s.State)
+		out.State = &st
+	}
+	if s.StateSince != nil {
+		v := s.StateSince.Time
+		out.StateSince = &v
+	}
 	if p := s.Partial; p != nil {
 		out.Partial = &model.HotWaterPartial{Missing: slices.Clone(p.Missing),
 			StoredKWh: float64(p.StoredKWh), UsableL40: float64(p.UsableL40), UsableL40Low: float64(p.UsableL40Low)}

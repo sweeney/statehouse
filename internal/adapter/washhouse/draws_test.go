@@ -198,6 +198,11 @@ func stateMsg(t *testing.T, ts time.Time, ad *wire.ActiveDraw) []byte {
 	s.Timestamp = wt(ts)
 	s.Meter.Timestamp = &wire.Time{Time: ts}
 	s.ActiveDraw = ad
+	if s.StateSince != nil && s.StateSince.After(ts) {
+		// v0.3.0 refuses a state_since after the State; the draw tests
+		// move the timestamp freely and don't look at the system state.
+		s.StateSince = &wire.Time{Time: ts}
+	}
 	b, err := wire.EncodeState(s)
 	if err != nil {
 		t.Fatal(err)
