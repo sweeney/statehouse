@@ -1,11 +1,15 @@
 package history
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -141,5 +145,161 @@ func TestOpenShrinksAnOversizedFile(t *testing.T) {
 	}
 	if ls := lines(t, path); len(ls) != n+1 || name(t, ls[n]) != "next" {
 		t.Errorf("after an append: %d lines, last %q", len(ls), name(t, ls[len(ls)-1]))
+	}
+}
+
+func entryLine(t *testing.T, ts time.Time, name string) []byte {
+	t.Helper()
+	raw, _ := json.Marshal(payload{TS: ts, Name: name})
+	line, err := json.Marshal(Entry{Timestamp: ts, Kind: "canonical", Payload: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(line, '\n')
+}
+
+// tanktemp's review of #110: a line too long for the scanner (one over
+// 1 MiB, from the old file or a big payload since) is skipped, never fatal.
+// A failed Open runs statehouse with no persistence, and since the file is
+// then never compacted, every later restart fails the same way.
+func TestOpenSkipsAnOverlongLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	now := time.Now().UTC()
+	var b bytes.Buffer
+	b.Write(entryLine(t, now, "before"))
+	b.Write(bytes.Repeat([]byte("x"), 2<<20)) // 2 MiB, one line
+	b.WriteByte('\n')
+	b.Write(entryLine(t, now, "after"))
+	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(path, 72, 8)
+	if err != nil {
+		t.Fatalf("Open failed on an over-long line: %v", err)
+	}
+	defer l.Close()
+	got := l.Recent(8)
+	if len(got) != 2 {
+		t.Fatalf("%d entries warmed, want the 2 good ones", len(got))
+	}
+	var p payload
+	_ = json.Unmarshal(got[0].Payload, &p)
+	if p.Name != "after" {
+		t.Errorf("newest warmed %q, want after", p.Name)
+	}
+}
+
+// Retention applies at warm-up even when the file is too small to be
+// compacted: an expired entry is never served after a restart.
+func TestWarmUpDropsExpiredEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	now := time.Now().UTC()
+	var b bytes.Buffer
+	b.Write(entryLine(t, now.Add(-2*time.Hour), "old"))
+	b.Write(entryLine(t, now, "new"))
+	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(path, 1, 8) // 1 h retention; 2 lines, so no compaction
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	got := l.Recent(8)
+	if len(got) != 1 {
+		t.Fatalf("%d entries served, want only the unexpired one", len(got))
+	}
+}
+
+// A compaction that fails (a full disk) is not retried on every append,
+// which would bring back the per-event cost #108 removed: it waits for
+// another memoryLimit appends.
+func TestAFailedCompactionBacksOff(t *testing.T) {
+	const n = 8
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.jsonl")
+	l, err := Open(path, 72, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	// Make the temp file impossible to create: a directory in its place.
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	failures := 0
+	for i := range 4 * n {
+		if err := l.Append("canonical", payload{TS: time.Now().UTC(), Name: fmt.Sprint(i)}); err != nil {
+			failures++
+		}
+	}
+	// First attempt at 2n lines, the next n appends later, and so on.
+	if failures > 3 {
+		t.Errorf("%d appends failed to compact out of %d, want a retry only every %d", failures, 4*n, n)
+	}
+	if failures == 0 {
+		t.Error("no compaction failed: the test doesn't reach its case")
+	}
+}
+
+// readLine: a final line without a newline is still read, and an
+// over-long line is consumed whole so the next line reads cleanly.
+func TestReadLine(t *testing.T) {
+	in := "a\n" + strings.Repeat("x", 50) + "\nb\nlast"
+	r := bufio.NewReaderSize(strings.NewReader(in), 16)
+	var got []string
+	for {
+		line, err := readLine(r, 20)
+		if err == io.EOF {
+			break
+		}
+		if errors.Is(err, errLineTooLong) {
+			got = append(got, "<long>")
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, string(line))
+	}
+	if want := "a <long> b last"; strings.Join(got, " ") != want {
+		t.Errorf("lines %q, want %q", strings.Join(got, " "), want)
+	}
+}
+
+// washhouse's review of #110: a crash mid-write leaves a last line with no
+// newline. The next append must not be written onto the end of it, which
+// would lose that event too.
+func TestAPartialLastLineDoesNotSwallowTheNextEvent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	now := time.Now().UTC()
+	var b bytes.Buffer
+	b.Write(entryLine(t, now, "one"))
+	b.Write(entryLine(t, now, "two"))
+	b.WriteString(`{"ts":"2026-12-06T13:00:00Z","kind":"canonical","payl`) // the crash
+	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(path, 72, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append("canonical", payload{TS: now, Name: "three"}); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	l2, err := Open(path, 72, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l2.Close()
+	got := l2.Recent(8)
+	if len(got) != 3 {
+		t.Fatalf("after a restart: %d entries, want 3 (one, two, three)", len(got))
+	}
+	var p payload
+	_ = json.Unmarshal(got[0].Payload, &p)
+	if p.Name != "three" {
+		t.Errorf("newest %q, want three", p.Name)
 	}
 }

@@ -2,6 +2,7 @@ package history
 
 import (
 	"bufio"
+	"bytes"
 	"container/list"
 	"encoding/json"
 	"errors"
@@ -28,7 +29,11 @@ type Entry struct {
 // entry older than the newest memoryLimit (statehouse#108). Appends add a
 // line; when the file reaches twice memoryLimit lines it is rewritten from
 // memory to the newest memoryLimit. That is one small rewrite per
-// memoryLimit appends, and never a read of the file. (The old byte cap
+// memoryLimit appends, and never a read of the file.
+//
+// retention_hours bounds what is kept on disk and warmed at a restart; it
+// is applied at warm-up and at each compaction. Between those, Recent can
+// serve an entry older than retention when events are rare. (The old byte cap
 // trimmed to just under max_size_mb, so every append at the cap re-read
 // and rewrote the whole file: about 93% CPU in prod.)
 type Log struct {
@@ -38,6 +43,7 @@ type Log struct {
 
 	bytesWritten int64
 	fileLines    int        // lines in the file now
+	compactAt    int        // rewrite once fileLines reaches this
 	memory       *list.List // most-recent-last
 	memoryLimit  int
 
@@ -59,6 +65,7 @@ func Open(path string, retentionHours, memoryLimit int) (*Log, error) {
 	if l.memoryLimit <= 0 {
 		l.memoryLimit = 2048
 	}
+	l.compactAt = 2 * l.memoryLimit
 	if path == "" {
 		return l, nil
 	}
@@ -74,10 +81,17 @@ func Open(path string, retentionHours, memoryLimit int) (*Log, error) {
 	}
 	l.file = f
 	if err := l.warmFromDisk(); err != nil {
+		l.file.Close()
 		return nil, fmt.Errorf("warm memory: %w", err)
 	}
-	if l.fileLines > l.memoryLimit {
+	// Compact an oversized file, or one whose last line is partial (a
+	// crash mid-write): appending after it would glue the next event onto
+	// that line and lose it too. Memory already holds the good entries.
+	if l.fileLines > l.memoryLimit || !l.endsInNewline() {
 		if err := l.compactLocked(); err != nil {
+			if l.file != nil {
+				l.file.Close()
+			}
 			return nil, fmt.Errorf("compact log: %w", err)
 		}
 	}
@@ -107,8 +121,13 @@ func (l *Log) Append(kind string, payload any) error {
 	if err := l.writeLine(line); err != nil {
 		return err
 	}
-	if l.file != nil && l.fileLines >= 2*l.memoryLimit {
-		return l.compactLocked()
+	if l.file != nil && l.fileLines >= l.compactAt {
+		if err := l.compactLocked(); err != nil {
+			// Retry only after another window of appends: retrying on
+			// every append (a full disk) would bring back #108's cost.
+			l.compactAt = l.fileLines + l.memoryLimit
+			return err
+		}
 	}
 	return nil
 }
@@ -182,8 +201,9 @@ func (l *Log) dropExpiredLocked() {
 }
 
 // compactLocked rewrites the file as exactly the entries in memory (the
-// newest memoryLimit, within retention), via a temp file and a rename, so
-// a crash leaves either the old file or the new one.
+// newest memoryLimit, within retention), via a synced temp file and a
+// rename, so a crash or power cut leaves either the old file or the new
+// one.
 func (l *Log) compactLocked() error {
 	if l.file == nil {
 		return nil
@@ -215,23 +235,46 @@ func (l *Log) compactLocked() error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, l.path); err != nil {
 		return err
 	}
-	if err := l.file.Close(); err != nil {
-		return err
+	// Make the rename durable too: on ext4 it can otherwise reach the disk
+	// before or without the directory entry. Best effort.
+	if d, err := os.Open(filepath.Dir(l.path)); err == nil {
+		_ = d.Sync()
+		d.Close()
 	}
+	// Open the new file before letting go of the old handle, so a failure
+	// here leaves the log writing somewhere rather than nowhere.
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
-		l.file = nil
-		return err
+		return fmt.Errorf("reopen after compaction: %w", err)
 	}
+	old := l.file
 	l.file = f
-	l.bytesWritten, l.fileLines = written, n
-	return nil
+	l.bytesWritten, l.fileLines, l.compactAt = written, n, 2*l.memoryLimit
+	return old.Close()
+}
+
+// endsInNewline reports whether the file is empty or its last byte is a
+// newline, i.e. the next append starts a line of its own.
+func (l *Log) endsInNewline() bool {
+	fi, err := l.file.Stat()
+	if err != nil || fi.Size() == 0 {
+		return true
+	}
+	last := make([]byte, 1)
+	if _, err := l.file.ReadAt(last, fi.Size()-1); err != nil {
+		return false
+	}
+	return last[0] == '\n'
 }
 
 // warmFromDisk reads the file once, keeping its newest memoryLimit entries
@@ -244,12 +287,21 @@ func (l *Log) warmFromDisk() error {
 		return err
 	}
 	cutoff := time.Now().UTC().Add(-l.retention)
-	scanner := bufio.NewScanner(l.file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
+	r := bufio.NewReaderSize(l.file, 64*1024)
+	for {
+		line, err := readLine(r, maxLineBytes)
+		if err == io.EOF {
+			break
+		}
+		if err != nil && !errors.Is(err, errLineTooLong) {
+			return err
+		}
 		l.fileLines++
+		if err != nil {
+			continue // over-long: skipped, never fatal (tanktemp's review of #110)
+		}
 		var e Entry
-		if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
+		if err := json.Unmarshal(line, &e); err != nil {
 			continue
 		}
 		if l.retention > 0 && e.Timestamp.Before(cutoff) {
@@ -260,14 +312,52 @@ func (l *Log) warmFromDisk() error {
 			l.memory.Remove(l.memory.Front())
 		}
 	}
-	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
-		return err
-	}
 	// Restore file position to end for appends.
 	if _, err := l.file.Seek(0, io.SeekEnd); err != nil {
 		return err
 	}
 	return nil
+}
+
+// maxLineBytes is the longest line warm-up reads; a longer one is skipped.
+const maxLineBytes = 1 << 20
+
+var errLineTooLong = errors.New("history: line too long")
+
+// readLine returns the next line without its newline. A line longer than
+// max is consumed and reported as errLineTooLong; io.EOF ends the file (a
+// final line without a newline is still returned first).
+func readLine(r *bufio.Reader, max int) ([]byte, error) {
+	var buf []byte
+	tooLong := false
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if !tooLong {
+			if len(buf)+len(chunk) > max+1 {
+				tooLong, buf = true, nil
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		switch {
+		case err == bufio.ErrBufferFull:
+			continue
+		case err == io.EOF:
+			if tooLong {
+				return nil, errLineTooLong
+			}
+			if len(buf) == 0 {
+				return nil, io.EOF
+			}
+			return buf, nil
+		case err != nil:
+			return nil, err
+		}
+		if tooLong {
+			return nil, errLineTooLong
+		}
+		return bytes.TrimSuffix(buf, []byte("\n")), nil
+	}
 }
 
 // timestampOf optionally extracts a typed timestamp from common
