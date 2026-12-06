@@ -226,7 +226,10 @@ func (l *Log) writeLine(line []byte) error {
 		return err
 	}
 	if l.needsNewline {
-		l.fileLines++ // the fragment is now a line of its own
+		// The fragment is now a line of its own. (If an earlier failed
+		// write left only its leading newline and the truncate failed too,
+		// this makes an empty line, which warm-up skips; harmless.)
+		l.fileLines++
 	}
 	l.needsNewline = false
 	l.bytesWritten += int64(len(buf))
@@ -441,6 +444,8 @@ func timestampOf(payload any, raw []byte) (time.Time, bool) {
 }
 
 // Seams for the disk-failure tests (#118); production uses the os calls.
+// Tests swap these package-level vars, which is only race-free because the
+// package's tests don't use t.Parallel: keep it that way.
 var (
 	openFile     = os.OpenFile
 	writeFile    = osWrite

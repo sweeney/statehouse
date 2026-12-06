@@ -21,6 +21,24 @@ func restoreSeams(t *testing.T) {
 	t.Cleanup(func() { openFile, writeFile, truncateFile, statFile, renameFile = o, w, tr, st, rn })
 }
 
+// checkInvariant (tanktemp's review of #119): the Log's bookkeeping matches
+// the file. While the size is known, bytesWritten is the file's real size
+// (a truncate back to it is safe); fileLines is its count of newlines (a
+// fragment, once followed by a fresh line, counts as a line of its own).
+func checkInvariant(t *testing.T, l *Log, path string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.sizeKnown && int64(len(b)) != l.bytesWritten {
+		t.Errorf("file is %d bytes, bytesWritten %d", len(b), l.bytesWritten)
+	}
+	if nl := bytes.Count(b, []byte("\n")); nl != l.fileLines {
+		t.Errorf("file has %d lines, fileLines %d", nl, l.fileLines)
+	}
+}
+
 func appendNames(t *testing.T, l *Log, names ...string) {
 	t.Helper()
 	for _, n := range names {
@@ -123,7 +141,15 @@ func TestAShortWriteLeavesNoFragment(t *testing.T) {
 	appendNames(t, l, "failed")
 	writeFile = osWrite
 	appendNames(t, l, "two")
+	checkInvariant(t, l, path)
 	l.Close()
+	// The truncate leaves no trace: exactly the two good lines, each whole
+	// (the newline fallback would leave a third, fragment line).
+	b, _ := os.ReadFile(path)
+	ls := bytes.Split(bytes.TrimSuffix(b, []byte("\n")), []byte("\n"))
+	if len(ls) != 2 || name(t, ls[0]) != "one" || name(t, ls[1]) != "two" {
+		t.Errorf("file holds %d lines, want exactly [one two]: %q", len(ls), b)
+	}
 	if got := reopenNames(t, path, 16); fmt.Sprint(got) != fmt.Sprint([]string{"one", "two"}) {
 		t.Errorf("after a restart %q, want [one two]", got)
 	}
@@ -148,6 +174,7 @@ func TestAShortWriteWithAFailedTruncateStartsTheNextLineFresh(t *testing.T) {
 	appendNames(t, l, "failed")
 	writeFile = osWrite
 	appendNames(t, l, "two")
+	checkInvariant(t, l, path) // three lines: one, the fragment, two
 	l.Close()
 	if got := reopenNames(t, path, 16); fmt.Sprint(got) != fmt.Sprint([]string{"one", "two"}) {
 		t.Errorf("after a restart %q, want [one two]", got)
@@ -170,6 +197,7 @@ func TestAFailedWriteOfNothingLeavesNoBlankLine(t *testing.T) {
 	appendNames(t, l, "failed")
 	writeFile = osWrite
 	appendNames(t, l, "two")
+	checkInvariant(t, l, path)
 	l.Close()
 	b, _ := os.ReadFile(path)
 	if bytes.Contains(b, []byte("\n\n")) || bytes.HasPrefix(b, []byte("\n")) {
@@ -204,6 +232,7 @@ func TestAnUnknownSizeNeverTruncates(t *testing.T) {
 	appendNames(t, l, "failed")
 	writeFile = osWrite
 	appendNames(t, l, "three")
+	checkInvariant(t, l, path)
 	l.Close()
 	if got := reopenNames(t, path, 16); fmt.Sprint(got) != fmt.Sprint([]string{"one", "two", "three"}) {
 		t.Errorf("after a restart %q, want [one two three]", got)
@@ -275,4 +304,35 @@ func TestAppendsAfterACompactionSurviveWhenTheLogCantBeReopened(t *testing.T) {
 	if len(got) < 2 || got[len(got)-2] != "later1" || got[len(got)-1] != "later2" {
 		t.Errorf("after a restart %q; the appends after the compaction were lost", got)
 	}
+}
+
+// washhouse's review of #119: a compaction makes the size known again
+// (written is the true size), so after an Open that couldn't Stat the
+// file, a short write following a compaction is truncated, not left.
+func TestACompactionMakesTheSizeKnownAgain(t *testing.T) {
+	restoreSeams(t)
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	statFile = func(*os.File) (os.FileInfo, error) { return nil, errInjected }
+	l, err := Open(path, 72, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	statFile = osStat
+	appendNames(t, l, "one")
+	if err := l.Rotate(); err != nil {
+		t.Fatal(err)
+	}
+	truncates := 0
+	truncateFile = func(f *os.File, s int64) error { truncates++; return f.Truncate(s) }
+	writeFile = func(f *os.File, b []byte) (int, error) {
+		n, _ := f.Write(b[:len(b)/2])
+		return n, errInjected
+	}
+	appendNames(t, l, "failed")
+	writeFile = osWrite
+	if truncates != 1 {
+		t.Errorf("%d truncates after the compaction, want 1 (size known again)", truncates)
+	}
+	checkInvariant(t, l, path)
 }
