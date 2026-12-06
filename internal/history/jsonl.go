@@ -20,29 +20,39 @@ type Entry struct {
 	Payload   json.RawMessage `json:"payload"`
 }
 
-// Log is an append-only bounded JSONL event log. It keeps a sliding
-// in-memory window for cheap HTTP queries and also persists each
-// entry to disk so the engine has a warm-restart trail.
+// Log is a bounded JSONL event log. It keeps the newest memoryLimit
+// entries in memory for /events/recent, and persists them to disk so a
+// restart can warm the same window back.
+//
+// The file only has to hold what memory holds: nothing ever reads an
+// entry older than the newest memoryLimit (statehouse#108). Appends add a
+// line; when the file reaches twice memoryLimit lines it is rewritten from
+// memory to the newest memoryLimit. That is one small rewrite per
+// memoryLimit appends, and never a read of the file. (The old byte cap
+// trimmed to just under max_size_mb, so every append at the cap re-read
+// and rewrote the whole file: about 93% CPU in prod.)
 type Log struct {
 	mu        sync.Mutex
 	path      string
 	retention time.Duration
-	maxBytes  int64
 
 	bytesWritten int64
+	fileLines    int        // lines in the file now
 	memory       *list.List // most-recent-last
 	memoryLimit  int
 
 	file *os.File
 }
 
-// Open creates or opens the JSONL log. Path may be empty, in which
-// case only the in-memory ring buffer is used.
-func Open(path string, retentionHours, maxSizeMB, memoryLimit int) (*Log, error) {
+// Open creates or opens the JSONL log. Path may be empty, in which case
+// only the in-memory window is kept. An existing file is read once to
+// warm memory with its newest memoryLimit entries within retention, and
+// rewritten to those if it holds more (a file the old byte-capped log
+// left can be hundreds of MB).
+func Open(path string, retentionHours, memoryLimit int) (*Log, error) {
 	l := &Log{
 		path:        path,
 		retention:   time.Duration(retentionHours) * time.Hour,
-		maxBytes:    int64(maxSizeMB) * 1024 * 1024,
 		memory:      list.New(),
 		memoryLimit: memoryLimit,
 	}
@@ -66,6 +76,11 @@ func Open(path string, retentionHours, maxSizeMB, memoryLimit int) (*Log, error)
 	if err := l.warmFromDisk(); err != nil {
 		return nil, fmt.Errorf("warm memory: %w", err)
 	}
+	if l.fileLines > l.memoryLimit {
+		if err := l.compactLocked(); err != nil {
+			return nil, fmt.Errorf("compact log: %w", err)
+		}
+	}
 	return l, nil
 }
 
@@ -85,12 +100,15 @@ func (l *Log) Append(kind string, payload any) error {
 	if err != nil {
 		return err
 	}
-	if err := l.writeLine(line); err != nil {
-		return err
-	}
 	l.memory.PushBack(entry)
 	if l.memory.Len() > l.memoryLimit {
 		l.memory.Remove(l.memory.Front())
+	}
+	if err := l.writeLine(line); err != nil {
+		return err
+	}
+	if l.file != nil && l.fileLines >= 2*l.memoryLimit {
+		return l.compactLocked()
 	}
 	return nil
 }
@@ -110,7 +128,7 @@ func (l *Log) Recent(limit int) []Entry {
 }
 
 // Stats returns the number of events held in the in-memory window and
-// the total bytes written to the on-disk log file (0 when path-less).
+// the size of the on-disk log file (0 when path-less).
 func (l *Log) Stats() (events int, bytesWritten int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -129,84 +147,48 @@ func (l *Log) Close() error {
 	return err
 }
 
-// Rotate is exposed for tests so they can force the retention sweep.
+// Rotate rewrites the file from memory now, dropping entries past the
+// retention window. Exposed for tests.
 func (l *Log) Rotate() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.rotateLocked(true)
+	return l.compactLocked()
 }
 
 func (l *Log) writeLine(line []byte) error {
 	if l.file == nil {
 		return nil
 	}
-	if _, err := l.file.Write(line); err != nil {
+	buf := make([]byte, 0, len(line)+1)
+	buf = append(append(buf, line...), '\n')
+	if _, err := l.file.Write(buf); err != nil {
 		return err
 	}
-	if _, err := l.file.Write([]byte("\n")); err != nil {
-		return err
-	}
-	l.bytesWritten += int64(len(line)) + 1
-	if l.maxBytes > 0 && l.bytesWritten > l.maxBytes {
-		return l.rotateLocked(false)
-	}
-	if l.retention > 0 && l.bytesWritten > l.maxBytes/4 {
-		// Light retention check when growing.
-		return l.rotateLocked(false)
-	}
+	l.bytesWritten += int64(len(buf))
+	l.fileLines++
 	return nil
 }
 
-// rotateLocked rewrites the log keeping only entries within the
-// retention window and below the max byte cap. `force` causes
-// rotation even if the file is small enough.
-func (l *Log) rotateLocked(force bool) error {
+// dropExpiredLocked removes entries past the retention window from the
+// front of memory (oldest first).
+func (l *Log) dropExpiredLocked() {
+	if l.retention <= 0 {
+		return
+	}
+	cutoff := time.Now().UTC().Add(-l.retention)
+	for e := l.memory.Front(); e != nil && e.Value.(Entry).Timestamp.Before(cutoff); e = l.memory.Front() {
+		l.memory.Remove(e)
+	}
+}
+
+// compactLocked rewrites the file as exactly the entries in memory (the
+// newest memoryLimit, within retention), via a temp file and a rename, so
+// a crash leaves either the old file or the new one.
+func (l *Log) compactLocked() error {
 	if l.file == nil {
 		return nil
 	}
-	if !force && l.maxBytes > 0 && l.bytesWritten <= l.maxBytes {
-		return nil
-	}
-	if err := l.file.Sync(); err != nil {
-		return err
-	}
-	if _, err := l.file.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	scanner := bufio.NewScanner(l.file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	cutoff := time.Now().UTC().Add(-l.retention)
-	keep := make([][]byte, 0, 1024)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		var e Entry
-		if err := json.Unmarshal(line, &e); err != nil {
-			continue
-		}
-		if l.retention > 0 && e.Timestamp.Before(cutoff) {
-			continue
-		}
-		dup := make([]byte, len(line))
-		copy(dup, line)
-		keep = append(keep, dup)
-	}
-	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
-		return err
-	}
-	// If still over max, drop oldest until under.
-	if l.maxBytes > 0 {
-		var total int64
-		for _, k := range keep {
-			total += int64(len(k)) + 1
-		}
-		for len(keep) > 0 && total > l.maxBytes {
-			total -= int64(len(keep[0])) + 1
-			keep = keep[1:]
-		}
-	}
+	l.dropExpiredLocked()
 	tmpPath := l.path + ".tmp"
 	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -214,16 +196,20 @@ func (l *Log) rotateLocked(force bool) error {
 	}
 	w := bufio.NewWriter(tmp)
 	var written int64
-	for _, k := range keep {
-		if _, err := w.Write(k); err != nil {
+	n := 0
+	for e := l.memory.Front(); e != nil; e = e.Next() {
+		line, err := json.Marshal(e.Value.(Entry))
+		if err != nil {
 			tmp.Close()
 			return err
 		}
-		if _, err := w.Write([]byte("\n")); err != nil {
+		line = append(line, '\n')
+		if _, err := w.Write(line); err != nil {
 			tmp.Close()
 			return err
 		}
-		written += int64(len(k)) + 1
+		written += int64(len(line))
+		n++
 	}
 	if err := w.Flush(); err != nil {
 		tmp.Close()
@@ -240,13 +226,16 @@ func (l *Log) rotateLocked(force bool) error {
 	}
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
+		l.file = nil
 		return err
 	}
 	l.file = f
-	l.bytesWritten = written
+	l.bytesWritten, l.fileLines = written, n
 	return nil
 }
 
+// warmFromDisk reads the file once, keeping its newest memoryLimit entries
+// within retention in memory, and counts its lines.
 func (l *Log) warmFromDisk() error {
 	if l.file == nil {
 		return nil
@@ -254,17 +243,25 @@ func (l *Log) warmFromDisk() error {
 	if _, err := l.file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
+	cutoff := time.Now().UTC().Add(-l.retention)
 	scanner := bufio.NewScanner(l.file)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
+		l.fileLines++
 		var e Entry
 		if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
+			continue
+		}
+		if l.retention > 0 && e.Timestamp.Before(cutoff) {
 			continue
 		}
 		l.memory.PushBack(e)
 		if l.memory.Len() > l.memoryLimit {
 			l.memory.Remove(l.memory.Front())
 		}
+	}
+	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
+		return err
 	}
 	// Restore file position to end for appends.
 	if _, err := l.file.Seek(0, io.SeekEnd); err != nil {

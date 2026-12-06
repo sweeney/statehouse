@@ -32,6 +32,10 @@ import (
 
 var version = "dev"
 
+// recentLogEntries is how many events the recent log keeps, in memory and
+// on disk: all /events/recent can serve, and all a restart reads back.
+const recentLogEntries = 4096
+
 func main() {
 	configPath := flag.String("config", "/etc/statehouse/config.yaml", "path to YAML config")
 	flag.Parse()
@@ -88,10 +92,16 @@ func main() {
 	store := state.NewStore()
 	engine := state.NewEngine(cfg, store, testutil.RealClock{})
 
-	hlog, err := history.Open(cfg.RecentLog.Path, cfg.RecentLog.RetentionHours, cfg.RecentLog.MaxSizeMB, 4096)
+	if cfg.RecentLog.MaxSizeMB != 0 {
+		// The file now holds only the in-memory window (#108); the byte cap
+		// is accepted so existing configs load, but has no effect.
+		logger.Warn("recent_log.max_size_mb is ignored: the log keeps the newest events it serves; remove the key",
+			"max_size_mb", cfg.RecentLog.MaxSizeMB)
+	}
+	hlog, err := history.Open(cfg.RecentLog.Path, cfg.RecentLog.RetentionHours, recentLogEntries)
 	if err != nil {
 		logger.Warn("recent log open failed; continuing without disk persistence", "error", err)
-		hlog, _ = history.Open("", cfg.RecentLog.RetentionHours, cfg.RecentLog.MaxSizeMB, 4096)
+		hlog, _ = history.Open("", cfg.RecentLog.RetentionHours, recentLogEntries)
 	}
 	histSink := &history.Sink{Log: hlog}
 	engine.AddCanonicalSink(histSink)

@@ -76,7 +76,6 @@ http:
 recent_log:
   path: /var/lib/statehouse/events.jsonl
   retention_hours: 72
-  max_size_mb: 256
 
 influx:
   enabled: false
