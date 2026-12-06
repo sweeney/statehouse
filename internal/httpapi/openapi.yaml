@@ -1314,6 +1314,7 @@ components:
         - last_gc_pause_ms
         - recent_log_events
         - recent_log_size_bytes
+        - recent_log_errors
       properties:
         started_ago:
           type: integer
@@ -1356,6 +1357,13 @@ components:
         recent_log_size_bytes:
           type: integer
           format: int64
+        recent_log_errors:
+          type: integer
+          format: int64
+          description: >-
+            Appends to the recent log that failed since start (a full disk,
+            a lost mount). The in-memory window keeps working, but the file
+            may have stopped being kept.
         jwks:
           allOf:
             - $ref: "#/components/schemas/JwksMetrics"

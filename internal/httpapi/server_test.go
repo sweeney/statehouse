@@ -1004,6 +1004,9 @@ func TestHandleMetrics_RecentLogStats(t *testing.T) {
 	if _, ok := m["recent_log_size_bytes"]; !ok {
 		t.Error("missing field recent_log_size_bytes")
 	}
+	if _, ok := m["recent_log_errors"]; !ok {
+		t.Error("missing field recent_log_errors (#115)")
+	}
 	// Discovery emits one event; the in-memory log must reflect it.
 	if v, _ := m["recent_log_events"].(float64); v < 1 {
 		t.Errorf("recent_log_events should be >= 1, got %v", v)

@@ -103,7 +103,7 @@ func main() {
 		logger.Warn("recent log open failed; continuing without disk persistence", "error", err)
 		hlog, _ = history.Open("", cfg.RecentLog.RetentionHours, recentLogEntries)
 	}
-	histSink := &history.Sink{Log: hlog}
+	histSink := &history.Sink{Log: hlog, Logger: logger}
 	engine.AddCanonicalSink(histSink)
 	engine.AddDerivedSink(histSink)
 

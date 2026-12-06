@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,6 +49,8 @@ type Log struct {
 	memoryLimit  int
 
 	file *os.File
+
+	errors uint64 // failed appends, read with Errors (atomic)
 }
 
 // Open creates or opens the JSONL log. Path may be empty, in which case
@@ -98,8 +101,14 @@ func Open(path string, retentionHours, memoryLimit int) (*Log, error) {
 	return l, nil
 }
 
-// Append serialises payload as JSON and writes it to the log.
-func (l *Log) Append(kind string, payload any) error {
+// Append serialises payload as JSON and writes it to the log. A failure
+// is counted (Errors); the in-memory window is kept regardless.
+func (l *Log) Append(kind string, payload any) (err error) {
+	defer func() {
+		if err != nil {
+			atomic.AddUint64(&l.errors, 1)
+		}
+	}()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	raw, err := json.Marshal(payload)
@@ -131,6 +140,9 @@ func (l *Log) Append(kind string, payload any) error {
 	}
 	return nil
 }
+
+// Errors is how many appends have failed since Open (#115).
+func (l *Log) Errors() uint64 { return atomic.LoadUint64(&l.errors) }
 
 // Recent returns up to limit most-recent entries newest-first.
 func (l *Log) Recent(limit int) []Entry {
