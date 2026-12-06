@@ -81,7 +81,7 @@ func Open(path string, retentionHours, memoryLimit int) (*Log, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create log dir: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	f, err := openFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open log file: %w", err)
 	}
@@ -262,7 +262,7 @@ func (l *Log) compactLocked() error {
 	// to write into (#118, washhouse's design). Anything that fails before
 	// the rename removes the temp file and leaves the old file the live
 	// log, so appending to it stays correct.
-	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_RDWR|os.O_APPEND, 0o600)
+	tmp, err := openFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
@@ -442,6 +442,7 @@ func timestampOf(payload any, raw []byte) (time.Time, bool) {
 
 // Seams for the disk-failure tests (#118); production uses the os calls.
 var (
+	openFile     = os.OpenFile
 	writeFile    = osWrite
 	truncateFile = func(f *os.File, size int64) error { return f.Truncate(size) }
 	statFile     = osStat

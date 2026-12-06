@@ -17,8 +17,8 @@ var errInjected = errors.New("injected")
 
 func restoreSeams(t *testing.T) {
 	t.Helper()
-	w, tr, st, rn := writeFile, truncateFile, statFile, renameFile
-	t.Cleanup(func() { writeFile, truncateFile, statFile, renameFile = w, tr, st, rn })
+	o, w, tr, st, rn := openFile, writeFile, truncateFile, statFile, renameFile
+	t.Cleanup(func() { openFile, writeFile, truncateFile, statFile, renameFile = o, w, tr, st, rn })
 }
 
 func appendNames(t *testing.T, l *Log, names ...string) {
@@ -241,5 +241,38 @@ func TestAFailingDiskDoesNotThrash(t *testing.T) {
 	}
 	if renames > failing/n+1 {
 		t.Errorf("%d compactions over %d failing appends: per-append rewriting", renames, failing)
+	}
+}
+
+// Path 1, washhouse's red test: once Open has returned, any open of the
+// log's own path fails. On the old code that was exactly the reopen after a
+// compaction's rename, which then left the log writing into the unlinked
+// old file, so the events after it were lost at restart. Now compaction
+// keeps the temp file's handle and never reopens, so they survive. A
+// reopen put back after the rename makes this fail again.
+func TestAppendsAfterACompactionSurviveWhenTheLogCantBeReopened(t *testing.T) {
+	restoreSeams(t)
+	const n = 4
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Open(path, 72, 4*n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	openFile = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		if name == path {
+			return nil, errInjected
+		}
+		return os.OpenFile(name, flag, perm)
+	}
+	l.memoryLimit, l.compactAt = n, 2*n // a small window, after Open
+	for i := range 2 * n {              // the last append compacts
+		appendNames(t, l, fmt.Sprint(i))
+	}
+	appendNames(t, l, "later1", "later2")
+	openFile = os.OpenFile
+	l.Close()
+	got := reopenNames(t, path, 4*n)
+	if len(got) < 2 || got[len(got)-2] != "later1" || got[len(got)-1] != "later2" {
+		t.Errorf("after a restart %q; the appends after the compaction were lost", got)
 	}
 }
