@@ -343,7 +343,8 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 		case err == bufio.ErrBufferFull:
 			continue
 		case err == io.EOF:
-			if tooLong {
+			// A last line has no newline, so the +1 above doesn't apply.
+			if tooLong || len(buf) > max {
 				return nil, errLineTooLong
 			}
 			if len(buf) == 0 {
