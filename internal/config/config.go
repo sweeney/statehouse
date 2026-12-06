@@ -375,7 +375,10 @@ type HTTPConfig struct {
 type RecentLogConfig struct {
 	Path           string `yaml:"path"`
 	RetentionHours int    `yaml:"retention_hours"`
-	MaxSizeMB      int    `yaml:"max_size_mb"`
+	// MaxSizeMB is ignored: the log keeps only the newest events it serves
+	// (statehouse#108). Still parsed so existing configs load; main warns
+	// when it is set.
+	MaxSizeMB int `yaml:"max_size_mb"`
 }
 
 type InfluxConfig struct {
@@ -468,7 +471,6 @@ func Default() Config {
 		RecentLog: RecentLogConfig{
 			Path:           "/var/lib/statehouse/events.jsonl",
 			RetentionHours: 72,
-			MaxSizeMB:      256,
 		},
 		Energy: EnergyConfig{
 			DivergenceWarningPct: 20,

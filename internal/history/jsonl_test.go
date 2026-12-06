@@ -14,7 +14,7 @@ type payload struct {
 
 func TestLog_AppendAndRecent(t *testing.T) {
 	dir := t.TempDir()
-	l, err := Open(filepath.Join(dir, "events.jsonl"), 24, 1, 16)
+	l, err := Open(filepath.Join(dir, "events.jsonl"), 24, 16)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -39,7 +39,7 @@ func TestLog_RetentionDropsOldEntries(t *testing.T) {
 	path := filepath.Join(dir, "events.jsonl")
 	// 1 hour retention; we'll write entries 2 hours in the past so
 	// they're past the cutoff.
-	l, err := Open(path, 1, 1, 4)
+	l, err := Open(path, 1, 4)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestLog_RetentionDropsOldEntries(t *testing.T) {
 func TestLog_FilePermissions(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "events.jsonl")
-	l, err := Open(path, 24, 1, 16)
+	l, err := Open(path, 24, 16)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestLog_FilePermissions(t *testing.T) {
 }
 
 func TestLog_NoPathStillBuffersInMemory(t *testing.T) {
-	l, err := Open("", 1, 1, 8)
+	l, err := Open("", 1, 8)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

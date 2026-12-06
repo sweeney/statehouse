@@ -44,7 +44,7 @@ func setup(t *testing.T) (*Server, *state.Engine) {
 	store := state.NewStore()
 	clock := testutil.NewFakeClock(time.Date(2026, 5, 13, 10, 0, 0, 0, time.UTC))
 	engine := state.NewEngine(cfg, store, clock)
-	log, _ := history.Open("", 1, 1, 16)
+	log, _ := history.Open("", 1, 16)
 	srv := New(":0", store, log, nil, nil, nil, cfg.DeviceClasses)
 	engine.AddCanonicalSink(srv)
 	engine.AddDerivedSink(srv)
@@ -978,7 +978,7 @@ func TestHandleMetrics_HeapStats(t *testing.T) {
 func TestHandleMetrics_RecentLogStats(t *testing.T) {
 	cfg := config.Default()
 	store := state.NewStore()
-	log, _ := history.Open("", 1, 1, 16)
+	log, _ := history.Open("", 1, 16)
 	srv := New(":0", store, log, nil, nil, nil, cfg.DeviceClasses)
 	mux := newMux(srv)
 
