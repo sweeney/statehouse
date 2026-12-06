@@ -3,6 +3,7 @@ package influx
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	influxdb2 "github.com/influxdata/influxdb-client-go/v2"
@@ -44,6 +45,14 @@ type Writer struct {
 	api      pointWriter
 	queued   uint64
 	failures uint64
+
+	// life guards closed: a write holds it shared across its check and
+	// WritePoint, Close holds it exclusively. So no write reaches the
+	// client's channel once Close has started, and Close waits for any
+	// already inside (#109: paho handler goroutines outlive Disconnect,
+	// and a write after Close panicked with "send on closed channel").
+	life   sync.RWMutex
+	closed bool
 }
 
 // Config carries the runtime connection parameters.
@@ -95,11 +104,18 @@ func NewWithAPI(api pointWriter, store *state.Store, logger *slog.Logger) *Write
 	}
 }
 
-// Close flushes pending writes and disconnects.
+// Close flushes pending writes and disconnects. Writes that arrive after
+// it are dropped. Safe to call more than once.
 func (w *Writer) Close() {
 	if w == nil || !w.Enabled || w.api == nil {
 		return
 	}
+	w.life.Lock()
+	defer w.life.Unlock()
+	if w.closed {
+		return
+	}
+	w.closed = true
 	w.api.Flush()
 	if w.client != nil {
 		w.client.Close()
@@ -202,8 +218,7 @@ func (w *Writer) OnCanonicalEvent(ev model.CanonicalEvent) {
 		}
 	}
 	if p != nil {
-		w.api.WritePoint(p)
-		atomic.AddUint64(&w.queued, 1)
+		w.writePoint(p)
 	}
 }
 
@@ -222,8 +237,7 @@ func (w *Writer) OnDerivedEvent(ev model.DerivedEvent) {
 		tags := map[string]string{"device_id": ev.DeviceID, "class": ev.DeviceClass}
 		w.tagSite(tags)
 		p := write.NewPoint("appliance_cycle", tags, fields, ev.Timestamp)
-		w.api.WritePoint(p)
-		atomic.AddUint64(&w.queued, 1)
+		w.writePoint(p)
 	case model.EvtDeviceActivityChanged:
 		from, _ := ev.Evidence["from"].(string)
 		to, _ := ev.Evidence["to"].(string)
@@ -231,8 +245,7 @@ func (w *Writer) OnDerivedEvent(ev model.DerivedEvent) {
 		w.tagSite(tags)
 		fields := map[string]any{"from": from, "to": to}
 		p := write.NewPoint("device_activity", tags, fields, ev.Timestamp)
-		w.api.WritePoint(p)
-		atomic.AddUint64(&w.queued, 1)
+		w.writePoint(p)
 	case model.EvtHouseStateChanged:
 		occupancy, _ := ev.Evidence["occupancy"].(string)
 		occupancyConf, _ := ev.Evidence["occupancy_confidence"].(float64)
@@ -254,8 +267,7 @@ func (w *Writer) OnDerivedEvent(ev model.DerivedEvent) {
 			"mode_confidence":      modeConf,
 		}
 		p := write.NewPoint("house_state", tags, fields, ev.Timestamp)
-		w.api.WritePoint(p)
-		atomic.AddUint64(&w.queued, 1)
+		w.writePoint(p)
 	}
 }
 
@@ -277,6 +289,16 @@ func (w *Writer) writeHouseElectricity(ev model.CanonicalEvent) {
 		map[string]any{ev.Attribute: v},
 		ev.Timestamp,
 	)
+	w.writePoint(p)
+}
+
+// writePoint queues p unless the writer is closed.
+func (w *Writer) writePoint(p *write.Point) {
+	w.life.RLock()
+	defer w.life.RUnlock()
+	if w.closed {
+		return
+	}
 	w.api.WritePoint(p)
 	atomic.AddUint64(&w.queued, 1)
 }
