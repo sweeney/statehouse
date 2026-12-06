@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sweeney/statehouse/internal/model"
 )
 
 // Entry is the wire format of one line in the JSONL recent log.
@@ -116,7 +118,7 @@ func (l *Log) Append(kind string, payload any) (err error) {
 		return err
 	}
 	entry := Entry{Timestamp: time.Now().UTC(), Kind: kind, Payload: raw}
-	if t, ok := timestampOf(payload); ok && !t.IsZero() {
+	if t, ok := timestampOf(payload, raw); ok && !t.IsZero() {
 		entry.Timestamp = t.UTC()
 	}
 	line, err := json.Marshal(entry)
@@ -373,25 +375,26 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 	}
 }
 
-// timestampOf optionally extracts a typed timestamp from common
-// payload shapes so the JSONL line records when the underlying event
-// happened, not when it was logged.
-func timestampOf(payload any) (time.Time, bool) {
-	type hasTS interface {
-		GetTimestamp() time.Time
-	}
-	if v, ok := payload.(hasTS); ok {
+// timestampOf finds when the event behind payload happened, so the line
+// records that rather than when it was logged. The two event types the
+// Sink sends carry it directly; anything else is read from raw, the
+// payload already marshalled once by Append, never marshalled again (#116).
+func timestampOf(payload any, raw []byte) (time.Time, bool) {
+	switch v := payload.(type) {
+	case model.CanonicalEvent:
+		return v.Timestamp, true
+	case *model.CanonicalEvent:
+		return v.Timestamp, v != nil
+	case model.DerivedEvent:
+		return v.Timestamp, true
+	case *model.DerivedEvent:
+		return v.Timestamp, v != nil
+	case interface{ GetTimestamp() time.Time }:
 		return v.GetTimestamp(), true
 	}
-	// Reflection-light: try common fields via marshalling.
-	type generic struct {
+	var g struct {
 		TS time.Time `json:"ts"`
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return time.Time{}, false
-	}
-	var g generic
 	if err := json.Unmarshal(raw, &g); err == nil && !g.TS.IsZero() {
 		return g.TS, true
 	}

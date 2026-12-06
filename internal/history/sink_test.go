@@ -83,3 +83,57 @@ func TestSinkWithoutLoggerIsSafe(t *testing.T) {
 		t.Errorf("Errors() = %d, want 1", s.Log.Errors())
 	}
 }
+
+// countingPayload counts how often it is marshalled.
+type countingPayload struct {
+	TS    time.Time
+	calls *int
+}
+
+func (c countingPayload) MarshalJSON() ([]byte, error) {
+	*c.calls++
+	return []byte(`{"ts":"` + c.TS.Format(time.RFC3339Nano) + `"}`), nil
+}
+
+// #116: Append marshals a payload once. timestampOf used to marshal it a
+// second time (and unmarshal that) just to find its ts.
+func TestAppendMarshalsOnce(t *testing.T) {
+	l, err := Open("", 72, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	ts := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	if err := l.Append("x", countingPayload{TS: ts, calls: &calls}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Errorf("payload marshalled %d times, want 1", calls)
+	}
+	if got := l.Recent(1)[0].Timestamp; !got.Equal(ts) {
+		t.Errorf("entry timestamp %v, want the payload's ts %v", got, ts)
+	}
+}
+
+// #116: both event types the Sink sends are dated by their own Timestamp,
+// value or pointer.
+func TestAppendDatesEventsByTheirTimestamp(t *testing.T) {
+	l, err := Open("", 72, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC)
+	for _, p := range []any{
+		model.CanonicalEvent{Timestamp: ts, DeviceID: "d"},
+		&model.CanonicalEvent{Timestamp: ts, DeviceID: "d"},
+		model.DerivedEvent{Timestamp: ts, Type: model.EvtHouseStateChanged},
+		&model.DerivedEvent{Timestamp: ts, Type: model.EvtHouseStateChanged},
+	} {
+		if err := l.Append("x", p); err != nil {
+			t.Fatal(err)
+		}
+		if got := l.Recent(1)[0].Timestamp; !got.Equal(ts) {
+			t.Errorf("%T dated %v, want %v", p, got, ts)
+		}
+	}
+}
