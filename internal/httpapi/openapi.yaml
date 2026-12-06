@@ -1314,6 +1314,7 @@ components:
         - last_gc_pause_ms
         - recent_log_events
         - recent_log_size_bytes
+        - recent_log_errors
       properties:
         started_ago:
           type: integer
@@ -1356,6 +1357,15 @@ components:
         recent_log_size_bytes:
           type: integer
           format: int64
+        recent_log_errors:
+          type: integer
+          format: int64
+          description: >-
+            Writes to the recent log, or compactions of it, that failed
+            since start (a full disk, a lost mount). A failed compaction
+            happens after its event was written, and is retried only after
+            another window of events. The in-memory window keeps working,
+            but the file may have stopped being kept.
         jwks:
           allOf:
             - $ref: "#/components/schemas/JwksMetrics"

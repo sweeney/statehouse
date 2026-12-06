@@ -349,6 +349,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 		LastGCPauseMS    float64      `json:"last_gc_pause_ms"`
 		RecentLogEvents  int          `json:"recent_log_events"`
 		RecentLogBytes   int64        `json:"recent_log_size_bytes"`
+		RecentLogErrors  uint64       `json:"recent_log_errors"`
 		JWKS             *jwksMetrics `json:"jwks,omitempty"`
 		// Auth counts authentication outcomes by reason. Counters only —
 		// nothing here identifies a caller.
@@ -385,6 +386,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	}
 	if s.Log != nil {
 		m.RecentLogEvents, m.RecentLogBytes = s.Log.Stats()
+		m.RecentLogErrors = s.Log.Errors()
 	}
 	if s.verifier != nil {
 		auth := s.authm.snapshot()

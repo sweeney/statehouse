@@ -11,7 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/sweeney/statehouse/internal/model"
 )
 
 // Entry is the wire format of one line in the JSONL recent log.
@@ -48,6 +51,8 @@ type Log struct {
 	memoryLimit  int
 
 	file *os.File
+
+	errors uint64 // failed appends, read with Errors (atomic)
 }
 
 // Open creates or opens the JSONL log. Path may be empty, in which case
@@ -98,8 +103,16 @@ func Open(path string, retentionHours, memoryLimit int) (*Log, error) {
 	return l, nil
 }
 
-// Append serialises payload as JSON and writes it to the log.
-func (l *Log) Append(kind string, payload any) error {
+// Append serialises payload as JSON and writes it to the log. A failure is
+// counted (Errors): a write that failed, or a compaction that failed after
+// the line was written. The in-memory window keeps working either way; a
+// payload that can't be marshalled is in neither memory nor the file.
+func (l *Log) Append(kind string, payload any) (err error) {
+	defer func() {
+		if err != nil {
+			atomic.AddUint64(&l.errors, 1)
+		}
+	}()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	raw, err := json.Marshal(payload)
@@ -107,7 +120,7 @@ func (l *Log) Append(kind string, payload any) error {
 		return err
 	}
 	entry := Entry{Timestamp: time.Now().UTC(), Kind: kind, Payload: raw}
-	if t, ok := timestampOf(payload); ok && !t.IsZero() {
+	if t, ok := timestampOf(payload, raw); ok && !t.IsZero() {
 		entry.Timestamp = t.UTC()
 	}
 	line, err := json.Marshal(entry)
@@ -131,6 +144,10 @@ func (l *Log) Append(kind string, payload any) error {
 	}
 	return nil
 }
+
+// Errors is how many appends have failed since Open (#115): a write that
+// failed, or a compaction that failed after the line was written.
+func (l *Log) Errors() uint64 { return atomic.LoadUint64(&l.errors) }
 
 // Recent returns up to limit most-recent entries newest-first.
 func (l *Log) Recent(limit int) []Entry {
@@ -260,7 +277,10 @@ func (l *Log) compactLocked() error {
 	old := l.file
 	l.file = f
 	l.bytesWritten, l.fileLines, l.compactAt = written, n, 2*l.memoryLimit
-	return old.Close()
+	// The compaction has succeeded: closing the replaced file's handle can
+	// only fail harmlessly, and isn't a failed append.
+	_ = old.Close()
+	return nil
 }
 
 // endsInNewline reports whether the file is empty or its last byte is a
@@ -343,7 +363,8 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 		case err == bufio.ErrBufferFull:
 			continue
 		case err == io.EOF:
-			if tooLong {
+			// A last line has no newline, so the +1 above doesn't apply.
+			if tooLong || len(buf) > max {
 				return nil, errLineTooLong
 			}
 			if len(buf) == 0 {
@@ -360,25 +381,31 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 	}
 }
 
-// timestampOf optionally extracts a typed timestamp from common
-// payload shapes so the JSONL line records when the underlying event
-// happened, not when it was logged.
-func timestampOf(payload any) (time.Time, bool) {
-	type hasTS interface {
-		GetTimestamp() time.Time
+// timestampOf finds when the event behind payload happened, so the line
+// records that rather than when it was logged. The two event types the
+// Sink sends carry it directly (a nil pointer has none); anything else is
+// read from raw, the payload already marshalled once by Append, never
+// marshalled again (#116).
+func timestampOf(payload any, raw []byte) (time.Time, bool) {
+	switch v := payload.(type) {
+	case model.CanonicalEvent:
+		return v.Timestamp, true
+	case *model.CanonicalEvent:
+		if v == nil {
+			return time.Time{}, false
+		}
+		return v.Timestamp, true
+	case model.DerivedEvent:
+		return v.Timestamp, true
+	case *model.DerivedEvent:
+		if v == nil {
+			return time.Time{}, false
+		}
+		return v.Timestamp, true
 	}
-	if v, ok := payload.(hasTS); ok {
-		return v.GetTimestamp(), true
-	}
-	// Reflection-light: try common fields via marshalling.
-	type generic struct {
+	var g struct {
 		TS time.Time `json:"ts"`
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return time.Time{}, false
-	}
-	var g generic
 	if err := json.Unmarshal(raw, &g); err == nil && !g.TS.IsZero() {
 		return g.TS, true
 	}

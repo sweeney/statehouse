@@ -303,3 +303,74 @@ func TestAPartialLastLineDoesNotSwallowTheNextEvent(t *testing.T) {
 		t.Errorf("newest %q, want three", p.Name)
 	}
 }
+
+// #114: after a failed compaction backs off, the next successful one puts
+// the threshold back to 2×memoryLimit. Without the reset, one failure would
+// leave the file compacting only at the backed-off point for good.
+func TestASuccessfulCompactionResetsTheBackOff(t *testing.T) {
+	const n = 8
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Open(path, 72, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	appendN := func(k int) {
+		t.Helper()
+		for range k {
+			_ = l.Append("canonical", payload{TS: time.Now().UTC(), Name: "x"})
+		}
+	}
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil { // compaction fails
+		t.Fatal(err)
+	}
+	appendN(2 * n) // reaches 2n: fails, backs off to 3n
+	if err := os.Remove(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	appendN(n) // reaches 3n: succeeds, file back to n lines
+	if got := len(lines(t, path)); got != n {
+		t.Fatalf("after the retry: %d lines, want %d", got, n)
+	}
+	// Now the threshold must be 2n again: n more appends reach it.
+	appendN(n)
+	if got := len(lines(t, path)); got != n {
+		t.Errorf("%d lines at 2×%d after a good compaction; the back-off wasn't reset (want a compaction back to %d)", got, n, n)
+	}
+}
+
+// #114: readLine keeps a line of exactly max bytes and skips one longer,
+// with or without the trailing newline (the last line may lack one).
+func TestReadLineBoundary(t *testing.T) {
+	const max = 32
+	exact, over := strings.Repeat("a", max), strings.Repeat("b", max+1)
+	for _, c := range []struct {
+		name, in string
+		want     []string
+	}{
+		{"exact, newline", exact + "\nz\n", []string{exact, "z"}},
+		{"exact, last line", "z\n" + exact, []string{"z", exact}},
+		{"over, newline", over + "\nz\n", []string{"<long>", "z"}},
+		{"over, last line", "z\n" + over, []string{"z", "<long>"}},
+	} {
+		r := bufio.NewReaderSize(strings.NewReader(c.in), 16)
+		var got []string
+		for {
+			line, err := readLine(r, max)
+			if err == io.EOF {
+				break
+			}
+			if errors.Is(err, errLineTooLong) {
+				got = append(got, "<long>")
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, string(line))
+		}
+		if strings.Join(got, "|") != strings.Join(c.want, "|") {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
