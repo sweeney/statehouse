@@ -18,7 +18,7 @@ import (
 // adapter adds no tail. Everything is keyed on draw_id, never on arrival
 // order: paho delivers concurrently, and MQTT doesn't order across topics.
 //
-// A draw cut by a washhouse restart, shutdown or reload gets no
+// A draw cut by a washhouse restart or shutdown gets no
 // draw_ended. It is ended at its last known last_litre_at, never by the
 // signal's expiry, which SignalStore.Prune would date at ExpiresAt: about
 // half an hour of false occupancy.
@@ -38,17 +38,19 @@ const (
 	// runningWithin: on a State for a draw statehouse doesn't know, the
 	// draw is running if its last litre is within this of the State's own
 	// timestamp. Both are washhouse's event time. It follows washhouse's
-	// meter.draw_end (60 s): a draw ends that long after its last litre.
+	// meter's draw end (60 s with no litre, WIRE.md draw_ended): a draw
+	// ends that long after its last litre.
 	runningWithin = 60 * time.Second
 	// nullEndAfter: a State with no active_draw ends an open draw only
 	// once it is this far past the draw's last litre. Confirmation comes by
 	// the next tanktemp sweep (about 30 s at most), and a real end is
-	// meter.draw_end (60 s) after the last litre anyway.
+	// 60 s after the last litre anyway.
 	nullEndAfter = 45 * time.Second
 	// stateFresh: a State older than this by statehouse's clock is stale.
 	// State refreshes about every 30 s (tanktemp's sweep), but washhouse
-	// can hold it for thermal.stale_after (2 min); this is that plus 30 s.
-	// Both constants should follow those washhouse namespace keys.
+	// can hold it for 2 min (WIRE.md, State's hold); this is that plus
+	// 30 s. The 60 s and 2 min are fixed in washhouse's code; follow WIRE.md
+	// if they change.
 	stateFresh = 150 * time.Second
 	// keepEnded: how long an ended draw is remembered, for a late
 	// draw_ended, draw_updated or State replay. draw_balanced comes 8-10
@@ -168,9 +170,8 @@ func (a *Adapter) handleStatus(st wire.Status) {
 		t.status = statusOffline
 	case st.Event == wire.StatusStartup:
 		// A new washhouse process: the old one's open draws were cut. A
-		// behaviour reload also restarts washhouse's engine but sends no
-		// STARTUP; the next State's active_draw (null, or a new draw) ends
-		// the cut draw instead (applyState).
+		// new behaviour document is applied by a restart too, so it comes
+		// with this STARTUP.
 		a.closeAll(closedByRestart, now)
 		a.closeContinuousFlows(closedByRestart, now)
 		t.status = statusOf(st)

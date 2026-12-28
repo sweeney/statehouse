@@ -100,7 +100,7 @@ func (a *Adapter) tankLost(l wire.TankLost, now time.Time) {
 
 // tankRestored ends the spell when the cylinder came back: lost_since plus
 // duration_s. The event itself is dated at washhouse's decision, the first
-// good sweep plus tank_restore_after.
+// good sweep plus 2 min.
 func (a *Adapter) tankRestored(tr wire.TankRestored, now time.Time) {
 	end := clamp(tr.LostSince.Add(time.Duration(float64(tr.DurationS)*float64(time.Second))), now)
 	a.upsertRecord(tankLostID(tr.DeviceID, tr.LostSince.Time),
@@ -118,8 +118,7 @@ func (a *Adapter) tankRestored(tr wire.TankRestored, now time.Time) {
 // tankActivity closes a lost spell a washhouse restart left open, from the
 // cylinder's own tank message: a fault with another since is a new spell
 // (closed at that since), and a sweep with no fault means it is back
-// (closed at that sweep). A behaviour reload keeps the since, and
-// tank_restored comes as normal.
+// (closed at that sweep).
 func (a *Adapter) tankActivity(t wire.Tank) {
 	a.drawMu.Lock()
 	defer a.drawMu.Unlock()
